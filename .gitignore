@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env*/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Web
+node_modules/
+apps/web/dist/
+apps/web/build/
+
+# ML artifacts, datasets, weights & logs
+data/
+datasets/
+checkpoints/
+weights/
+outputs/
+runs/
+wandb/
+*.pt
+*.pth
+*.safetensors
+*.onnx
+*.bin
+*.e57
+*.las
+*.laz
+*.ply
+*.pcd
+
+# Secrets & OS
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

@@ -1,0 +1,27 @@
+[project]
+name = "plan2boq-spatial-ai"
+version = "0.1.0"
+description = "Spatial AI, Physical Verification & Embodied Inspection Monorepo for Fixed Physical Assets"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+members = [
+    "packages/core_bim",
+    "packages/synthetic_gen",
+    "packages/vision_2d",
+    "packages/lidar_3d",
+    "packages/audit_engine",
+    "packages/agents_rl",
+    "packages/sim_robotics",
+    "apps/api",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

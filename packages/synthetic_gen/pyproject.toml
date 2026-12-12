@@ -1,0 +1,6 @@
+[project]
+name = "synthetic-gen"
+version = "0.1.0"
+description = "Procedural Archetype A CAD, IFC4, noisy LiDAR, BOQ, and injected defect generator"
+requires-python = ">=3.11"
+dependencies = []

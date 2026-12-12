@@ -1,0 +1,6 @@
+[project]
+name = "audit-engine"
+version = "0.1.0"
+description = "Deterministic physical error, code compliance, cross-sheet, as-built LiDAR diff & RL reward oracle"
+requires-python = ">=3.11"
+dependencies = []

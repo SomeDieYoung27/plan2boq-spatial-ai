@@ -1,0 +1,6 @@
+[project]
+name = "vision-2d"
+version = "0.1.0"
+description = "2D engineering drawing perception: SegFormer-B2 ONNX, RT-DETR, Qwen2.5-VL QLoRA, Mach9 active loop"
+requires-python = ">=3.11"
+dependencies = []

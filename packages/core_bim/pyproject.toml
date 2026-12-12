@@ -1,0 +1,6 @@
+[project]
+name = "core-bim"
+version = "0.1.0"
+description = "Shared 3D SpatialGraph (Pydantic v2), IfcOpenShell IFC4 export, and BOQ/BOM/Schedule/DXF docgen"
+requires-python = ">=3.11"
+dependencies = []

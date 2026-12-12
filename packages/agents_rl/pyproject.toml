@@ -1,0 +1,6 @@
+[project]
+name = "agents-rl"
+version = "0.1.0"
+description = "OpenEnv (TakeoffEnv/AuditEnv) and 5-step HF TRL post-training pipeline (SFT, Distill, GRPO, Evals)"
+requires-python = ">=3.11"
+dependencies = []

@@ -1,0 +1,6 @@
+[project]
+name = "spatial-api"
+version = "0.1.0"
+description = "FastAPI backend orchestrating spatial perception, audit, and docgen pipelines"
+requires-python = ">=3.11"
+dependencies = []

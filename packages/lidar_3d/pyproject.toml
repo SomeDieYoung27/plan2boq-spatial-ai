@@ -1,0 +1,6 @@
+[project]
+name = "lidar-3d"
+version = "0.1.0"
+description = "3D LiDAR (Open3D, PTv3/Sonata, RANSAC) and monocular video-to-3D (VGGT/LingBot-Map) perception"
+requires-python = ">=3.11"
+dependencies = []
