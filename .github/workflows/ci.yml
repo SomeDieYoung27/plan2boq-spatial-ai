@@ -1,4 +1,4 @@
-name: Phase 0 CI
+name: Spatial Verification CI
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  pytest:
+  python-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,3 +19,18 @@ jobs:
         run: uv run pytest -v tests docs/reviews/phase-0
       - name: Verify Phase 0.1 CLI exit gate (strict manifest & IFC4 check)
         run: uv run python -m audit_engine.cli --out outputs/ci_sample --seed 42
+
+  web-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install and build Spatial Evidence Viewer
+        run: |
+          npm install
+          npm run build

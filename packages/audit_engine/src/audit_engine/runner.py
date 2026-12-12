@@ -1,10 +1,11 @@
-"""Top-level Phase 0 deterministic audit runner and independent manifest comparator."""
+"""Top-level deterministic audit runner (Modes A, B, C) and independent manifest comparator."""
 from __future__ import annotations
 
 from typing import Dict, List, Set, Tuple
 
 from core_bim.contracts import AuditInputBundle, ExpectedDefectManifest
 
+from .mode_a import run_mode_a
 from .mode_b import run_mode_b
 from .mode_c import run_mode_c
 from .models import AuditReport
@@ -13,9 +14,12 @@ from .models import AuditReport
 def run_audit(
     bundle: AuditInputBundle,
     allowed_lateral_offset_mm: float = 15.0,
+    include_mode_a: bool = True,
 ) -> AuditReport:
-    """Run deterministic Modes B and C against an AuditInputBundle (zero synthetic_gen imports)."""
+    """Run deterministic Modes A, B, and C against an AuditInputBundle (zero synthetic_gen imports)."""
     findings = []
+    if include_mode_a:
+        findings.extend(run_mode_a(bundle.graph))
     findings.extend(run_mode_b(bundle))
     findings.extend(run_mode_c(bundle.graph, allowed_lateral_offset_mm=allowed_lateral_offset_mm))
     return AuditReport(
