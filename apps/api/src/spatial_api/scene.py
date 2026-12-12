@@ -1,6 +1,15 @@
-"""Convert AssetIdentityGraph + AuditReport + optional point cloud into a Three.js viewer scene JSON."""
+"""Convert AssetIdentityGraph + AuditReport + optional point cloud into a Three.js viewer scene JSON.
+
+Phase 1.1 upgrades:
+- Introduces neutral `"unchecked"` coverage state: an asset with zero applicable audit findings is
+  NEVER marked `"pass"`!
+- Maps findings to BOTH `f.asset_id` AND every ID in `f.related_asset_ids` (so clash counterparts
+  and BOQ-linked pipes highlight accurately).
+- Exposes `geometry_quality` and full 3D `bounds` (min/max/center/radius) for model-independent camera fit.
+"""
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -8,7 +17,7 @@ import numpy as np
 from audit_engine.models import AuditReport
 from core_bim.contracts import AuditInputBundle
 from core_bim.graph import AssetIdentityGraph
-from geometry.primitives import AABB3D, BoxSolid3D, CylinderSegment3D, Geometry3D, Point3D
+from geometry.primitives import AABB3D, BoxSolid3D, CylinderSegment3D, Geometry3D
 
 _DISPOSITION_RANK = {"fail": 3, "review": 2, "pass": 1}
 
@@ -61,10 +70,12 @@ def build_viewer_scene(
     worst_by_asset: Dict[str, str] = {}
     findings_by_asset: Dict[str, List[str]] = {}
     for f in report.findings:
-        findings_by_asset.setdefault(f.asset_id, []).append(f.finding_id)
-        prev = worst_by_asset.get(f.asset_id)
-        if prev is None or _DISPOSITION_RANK[f.disposition] > _DISPOSITION_RANK[prev]:
-            worst_by_asset[f.asset_id] = f.disposition
+        affected = [f.asset_id, *f.related_asset_ids]
+        for aid in affected:
+            findings_by_asset.setdefault(aid, []).append(f.finding_id)
+            prev = worst_by_asset.get(aid)
+            if prev is None or _DISPOSITION_RANK[f.disposition] > _DISPOSITION_RANK[prev]:
+                worst_by_asset[aid] = f.disposition
 
     ev_map = graph.evidence_store.by_id()
     assets_out: List[Dict[str, Any]] = []
@@ -77,7 +88,10 @@ def build_viewer_scene(
         if geom_json["kind"] == "cylinder3d":
             all_pts.extend([geom_json["start"], geom_json["end"]])
         elif geom_json["kind"] == "box3d":
-            all_pts.append(geom_json["center"])
+            c = geom_json["center"]
+            s = geom_json["size"]
+            all_pts.append([c[0] - 0.5 * s[0], c[1] - 0.5 * s[1], c[2] - 0.5 * s[2]])
+            all_pts.append([c[0] + 0.5 * s[0], c[1] + 0.5 * s[1], c[2] + 0.5 * s[2]])
 
         origins = sorted({c.origin for c in asset.claims})
         primary_origin = (
@@ -86,6 +100,10 @@ def build_viewer_scene(
             else ("derived" if "derived" in origins else ("measured" if origins else "derived"))
         )
         active_eids = sorted({c.evidence_id for c in asset.claims if graph.evidence_store.is_active(c.evidence_id)})
+
+        # CRITICAL (P5): Unchecked assets stay strictly "unchecked", NEVER silently "pass"!
+        verdict = worst_by_asset.get(asset.asset_id, "unchecked")
+
         assets_out.append(
             {
                 "asset_id": asset.asset_id,
@@ -93,7 +111,8 @@ def build_viewer_scene(
                 "tag": asset.tag,
                 "level_id": asset.level_id,
                 "geometry": geom_json,
-                "verdict": worst_by_asset.get(asset.asset_id, "pass"),
+                "geometry_quality": asset.metadata.get("geometry_quality", "exact_parametric"),
+                "verdict": verdict,
                 "provenance": primary_origin,
                 "finding_ids": findings_by_asset.get(asset.asset_id, []),
                 "evidence_ids": active_eids,
@@ -146,13 +165,23 @@ def build_viewer_scene(
 
     if all_pts:
         arr = np.asarray(all_pts, dtype=np.float64)
+        mn = arr.min(axis=0)
+        mx = arr.max(axis=0)
+        ctr = 0.5 * (mn + mx)
+        radius = max(1.0, float(0.5 * math.sqrt(float(np.sum((mx - mn) ** 2)))))
         bounds = {
-            "min": [round(float(x), 3) for x in arr.min(axis=0)],
-            "max": [round(float(x), 3) for x in arr.max(axis=0)],
-            "center": [round(float(x), 3) for x in arr.mean(axis=0)],
+            "min": [round(float(x), 3) for x in mn],
+            "max": [round(float(x), 3) for x in mx],
+            "center": [round(float(x), 3) for x in ctr],
+            "radius": round(radius, 3),
         }
     else:
-        bounds = {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 4.0], "center": [5.0, 5.0, 2.0]}
+        bounds = {
+            "min": [0.0, 0.0, 0.0],
+            "max": [10.0, 10.0, 4.0],
+            "center": [5.0, 5.0, 2.0],
+            "radius": 8.0,
+        }
 
     return {
         "project_id": bundle.project_id,

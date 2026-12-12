@@ -1,4 +1,4 @@
-import type { DemoAuditPayload, ReviewerDecision } from "../types/spatial";
+import type { AuditRunPayload, ReviewerDecision } from "../types/spatial";
 
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ??
@@ -7,7 +7,7 @@ const API_BASE =
 export async function fetchDemoMechanicalRoom(
   allowedOffsetMm: number,
   includeClearanceClash: boolean
-): Promise<DemoAuditPayload> {
+): Promise<AuditRunPayload> {
   const qs = new URLSearchParams({
     seed: "42",
     allowed_offset_mm: String(allowedOffsetMm),
@@ -20,13 +20,28 @@ export async function fetchDemoMechanicalRoom(
   return res.json();
 }
 
-export async function uploadIfcForAudit(
-  file: File,
-  allowedOffsetMm: number
-): Promise<DemoAuditPayload> {
+export interface UploadAuditPackageOptions {
+  ifcFile: File;
+  projectId?: string;
+  designRevision?: string;
+  submittedBoqJson?: string;
+  ratesJson?: string;
+  observationsJson?: string;
+  allowedOffsetMm: number;
+}
+
+export async function uploadIfcAuditPackage(
+  opts: UploadAuditPackageOptions
+): Promise<AuditRunPayload> {
   const form = new FormData();
-  form.append("ifc_file", file);
-  form.append("allowed_offset_mm", String(allowedOffsetMm));
+  form.append("ifc_file", opts.ifcFile);
+  form.append("allowed_offset_mm", String(opts.allowedOffsetMm));
+  if (opts.projectId?.trim()) form.append("project_id", opts.projectId.trim());
+  if (opts.designRevision?.trim()) form.append("design_revision", opts.designRevision.trim());
+  if (opts.submittedBoqJson?.trim()) form.append("submitted_boq_json", opts.submittedBoqJson.trim());
+  if (opts.ratesJson?.trim()) form.append("rates_json", opts.ratesJson.trim());
+  if (opts.observationsJson?.trim()) form.append("observations_json", opts.observationsJson.trim());
+
   const res = await fetch(`${API_BASE}/api/v1/audit/ifc`, {
     method: "POST",
     body: form,
@@ -37,13 +52,27 @@ export async function uploadIfcForAudit(
   return res.json();
 }
 
-export async function submitReviewerDecision(
-  projectId: string,
+export async function rerunAuditRun(
+  runId: string,
+  allowedOffsetMm: number
+): Promise<AuditRunPayload> {
+  const qs = new URLSearchParams({ allowed_offset_mm: String(allowedOffsetMm) });
+  const res = await fetch(`${API_BASE}/api/v1/runs/${encodeURIComponent(runId)}/rerun?${qs.toString()}`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    throw new Error(`Audit rerun failed (${res.status}): ${await res.text()}`);
+  }
+  return res.json();
+}
+
+export async function submitRunDecision(
+  runId: string,
   findingId: string,
   decision: "accepted" | "overridden" | "dismissed",
   note: string
 ): Promise<ReviewerDecision> {
-  const res = await fetch(`${API_BASE}/api/v1/projects/${encodeURIComponent(projectId)}/decisions`, {
+  const res = await fetch(`${API_BASE}/api/v1/runs/${encodeURIComponent(runId)}/decisions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -54,16 +83,11 @@ export async function submitReviewerDecision(
     }),
   });
   if (!res.ok) {
-    throw new Error(`Decision save failed (${res.status})`);
+    throw new Error(`Decision save failed (${res.status}): ${await res.text()}`);
   }
   return res.json();
 }
 
-export function getDemoExcelUrl(allowedOffsetMm: number, includeClearanceClash: boolean): string {
-  const qs = new URLSearchParams({
-    seed: "42",
-    allowed_offset_mm: String(allowedOffsetMm),
-    include_clearance_clash: String(includeClearanceClash),
-  });
-  return `${API_BASE}/api/v1/demo/mechanical-room/excel?${qs.toString()}`;
+export function getRunExcelUrl(runId: string): string {
+  return `${API_BASE}/api/v1/runs/${encodeURIComponent(runId)}/excel`;
 }

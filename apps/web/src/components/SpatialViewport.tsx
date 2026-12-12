@@ -16,7 +16,7 @@ interface Props {
   showObserved: boolean;
   showClearance: boolean;
   sectionCutZ: number;
-  selectedAssetId: string | null;
+  selectedAssetIds: Set<string>;
   selectedFinding: AuditFinding | null;
   onSelectAsset: (assetId: string | null) => void;
 }
@@ -25,6 +25,7 @@ const VERDICT_COLORS: Record<string, number> = {
   pass: 0x10b981,
   review: 0xf59e0b,
   fail: 0xef4444,
+  unchecked: 0x64748b, // Neutral slate for unverified assets (never green!)
 };
 
 const TYPE_COLORS: Record<string, number> = {
@@ -54,17 +55,14 @@ function cadToThree(p: [number, number, number]): THREE.Vector3 {
 }
 
 function assetColor(asset: SceneAsset, mode: ColorMode): number {
-  if (asset.asset_type === "slab") return 0x1e293b;
+  if (asset.asset_type === "slab" && asset.verdict === "unchecked") return 0x1e293b;
   if (asset.asset_type === "clearance_zone") return 0xf59e0b;
   if (mode === "verdict") return VERDICT_COLORS[asset.verdict] ?? 0x64748b;
   if (mode === "provenance") return PROV_COLORS[asset.provenance] ?? 0x64748b;
   return TYPE_COLORS[asset.asset_type] ?? 0x94a3b8;
 }
 
-function buildMeshForGeom(
-  geom: WorldGeom,
-  material: THREE.Material
-): THREE.Mesh | null {
+function buildMeshForGeom(geom: WorldGeom, material: THREE.Material): THREE.Mesh | null {
   if (geom.kind === "cylinder3d") {
     const start = cadToThree(geom.start);
     const end = cadToThree(geom.end);
@@ -94,7 +92,7 @@ export function SpatialViewport({
   showObserved,
   showClearance,
   sectionCutZ,
-  selectedAssetId,
+  selectedAssetIds,
   selectedFinding,
   onSelectAsset,
 }: Props) {
@@ -102,16 +100,19 @@ export function SpatialViewport({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rootGroupRef = useRef<THREE.Group | null>(null);
-  const clipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), 10));
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const clipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), 100));
   const pickablesRef = useRef<THREE.Object3D[]>([]);
+  const lastProjectKeyRef = useRef<string | null>(null);
 
-  // Initialize Three.js renderer once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, el.clientWidth / Math.max(1, el.clientHeight), 0.1, 200);
+    sceneRef.current = scene;
+    const camera = new THREE.PerspectiveCamera(45, el.clientWidth / Math.max(1, el.clientHeight), 0.1, 2000);
     camera.position.set(14, 9, 10);
     cameraRef.current = camera;
 
@@ -124,27 +125,20 @@ export function SpatialViewport({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.target.set(6, 1.5, -3);
     controlsRef.current = controls;
 
-    // Studio lighting + engineering grid
-    scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.78));
     const dirLight = new THREE.DirectionalLight(0xe0f2fe, 0.9);
-    dirLight.position.set(16, 24, 12);
+    dirLight.position.set(20, 30, 15);
     scene.add(dirLight);
     const fillLight = new THREE.DirectionalLight(0x94a3b8, 0.35);
-    fillLight.position.set(-12, 8, -10);
+    fillLight.position.set(-16, 10, -14);
     scene.add(fillLight);
-
-    const grid = new THREE.GridHelper(24, 24, 0x334155, 0x1e293b);
-    grid.position.set(6, -0.31, -4);
-    scene.add(grid);
 
     const rootGroup = new THREE.Group();
     scene.add(rootGroup);
     rootGroupRef.current = rootGroup;
 
-    // Click picking
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const onPointerDown = (ev: PointerEvent) => {
@@ -190,6 +184,36 @@ export function SpatialViewport({
     clipPlaneRef.current.constant = sectionCutZ;
   }, [sectionCutZ]);
 
+  // Dynamically fit camera, far plane, and grid whenever a NEW project/revision loads
+  useEffect(() => {
+    if (!sceneData || !cameraRef.current || !controlsRef.current || !sceneRef.current) return;
+    const projectKey = `${sceneData.project_id}::${sceneData.design_revision}`;
+    if (lastProjectKeyRef.current === projectKey) return;
+    lastProjectKeyRef.current = projectKey;
+
+    const { center, min, radius } = sceneData.bounds;
+    const r = Math.max(2.0, radius || 8.0);
+    const target = cadToThree(center);
+    const cam = cameraRef.current;
+    cam.near = Math.max(0.05, r * 0.005);
+    cam.far = Math.max(200, r * 30);
+    cam.position.set(target.x + r * 1.45, target.y + r * 0.95, target.z + r * 1.45);
+    cam.updateProjectionMatrix();
+
+    controlsRef.current.target.copy(target);
+    controlsRef.current.update();
+
+    if (gridRef.current) {
+      sceneRef.current.remove(gridRef.current);
+      gridRef.current.dispose();
+    }
+    const gridSize = Math.max(16, Math.ceil(r * 3.5));
+    const grid = new THREE.GridHelper(gridSize, Math.min(60, gridSize), 0x334155, 0x1e293b);
+    grid.position.set(target.x, min[2] - 0.02, target.z);
+    sceneRef.current.add(grid);
+    gridRef.current = grid;
+  }, [sceneData]);
+
   // Rebuild 3D meshes whenever sceneData or view toggles change
   useEffect(() => {
     const group = rootGroupRef.current;
@@ -203,10 +227,9 @@ export function SpatialViewport({
 
     const clipPlanes = [clipPlaneRef.current];
 
-    // 1. Design assets
     for (const asset of sceneData.assets) {
       if (asset.asset_type === "clearance_zone" && !showClearance) continue;
-      const isSelected = asset.asset_id === selectedAssetId;
+      const isSelected = selectedAssetIds.has(asset.asset_id);
       const isClearance = asset.asset_type === "clearance_zone";
       const baseColor = assetColor(asset, colorMode);
 
@@ -217,7 +240,7 @@ export function SpatialViewport({
         transparent: isClearance || asset.asset_type === "slab",
         opacity: isClearance ? 0.18 : asset.asset_type === "slab" ? 0.72 : 0.94,
         emissive: isSelected ? new THREE.Color(0x38bdf8) : new THREE.Color(0x000000),
-        emissiveIntensity: isSelected ? 0.45 : 0.0,
+        emissiveIntensity: isSelected ? 0.48 : 0.0,
         clippingPlanes: clipPlanes,
       });
 
@@ -240,7 +263,6 @@ export function SpatialViewport({
       }
     }
 
-    // 2. Observed as-built ghost cylinders
     if (showObserved) {
       for (const obs of sceneData.observations) {
         const obsMat = new THREE.MeshStandardMaterial({
@@ -255,23 +277,19 @@ export function SpatialViewport({
       }
     }
 
-    // 3. 3D LiDAR point cloud
     if (showPointCloud && sceneData.point_cloud.length >= 3) {
       const count = Math.floor(sceneData.point_cloud.length / 3);
       const pos = new Float32Array(count * 3);
       for (let i = 0; i < count; i++) {
-        const x = sceneData.point_cloud[i * 3];
-        const y = sceneData.point_cloud[i * 3 + 1];
-        const z = sceneData.point_cloud[i * 3 + 2];
-        pos[i * 3] = x;
-        pos[i * 3 + 1] = z;
-        pos[i * 3 + 2] = -y;
+        pos[i * 3] = sceneData.point_cloud[i * 3];
+        pos[i * 3 + 1] = sceneData.point_cloud[i * 3 + 2];
+        pos[i * 3 + 2] = -sceneData.point_cloud[i * 3 + 1];
       }
       const pGeo = new THREE.BufferGeometry();
       pGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
       const pMat = new THREE.PointsMaterial({
         color: 0x7dd3fc,
-        size: 0.055,
+        size: Math.max(0.04, (sceneData.bounds.radius || 8) * 0.007),
         transparent: true,
         opacity: 0.72,
         clippingPlanes: clipPlanes,
@@ -279,41 +297,47 @@ export function SpatialViewport({
       group.add(new THREE.Points(pGeo, pMat));
     }
 
-    // 4. Selected finding 3D marker beacon
     if (selectedFinding?.location) {
       const loc = selectedFinding.location;
       const beaconColor = VERDICT_COLORS[selectedFinding.disposition] ?? 0xef4444;
+      const rBeacon = Math.max(0.14, (sceneData.bounds.radius || 8) * 0.02);
       const beacon = new THREE.Mesh(
-        new THREE.SphereGeometry(0.18, 20, 20),
+        new THREE.SphereGeometry(rBeacon, 20, 20),
         new THREE.MeshBasicMaterial({ color: beaconColor })
       );
       beacon.position.copy(cadToThree([loc.x, loc.y, loc.z]));
       group.add(beacon);
 
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.24, 0.34, 24),
-        new THREE.MeshBasicMaterial({ color: beaconColor, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+        new THREE.RingGeometry(rBeacon * 1.4, rBeacon * 2.0, 24),
+        new THREE.MeshBasicMaterial({
+          color: beaconColor,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.85,
+        })
       );
       ring.position.copy(beacon.position);
       ring.rotation.x = -Math.PI / 2;
       group.add(ring);
     }
-  }, [sceneData, colorMode, showPointCloud, showObserved, showClearance, selectedAssetId, selectedFinding]);
+  }, [sceneData, colorMode, showPointCloud, showObserved, showClearance, selectedAssetIds, selectedFinding]);
 
-  // Smoothly re-target OrbitControls when user clicks a finding with a 3D location
+  // Re-target OrbitControls when user clicks a finding with a 3D location
   useEffect(() => {
     const controls = controlsRef.current;
     const camera = cameraRef.current;
-    if (!controls || !camera || !selectedFinding?.location) return;
+    if (!controls || !camera || !selectedFinding?.location || !sceneData) return;
     const target = cadToThree([
       selectedFinding.location.x,
       selectedFinding.location.y,
       selectedFinding.location.z,
     ]);
+    const dist = Math.max(4.5, (sceneData.bounds.radius || 8) * 0.75);
     controls.target.copy(target);
-    camera.position.set(target.x + 5.5, target.y + 3.2, target.z + 5.5);
+    camera.position.set(target.x + dist, target.y + dist * 0.6, target.z + dist);
     controls.update();
-  }, [selectedFinding]);
+  }, [selectedFinding, sceneData]);
 
   return <div ref={containerRef} style={{ width: "100%", height: "100%" }} />;
 }

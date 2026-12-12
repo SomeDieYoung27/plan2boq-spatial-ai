@@ -1,5 +1,5 @@
-"""FastAPI backend orchestrating IFC4 ingestion, deterministic Modes A/B/C audits,
-ReviewerDecisions, Excel exports, and Three.js spatial evidence scenes."""
+"""FastAPI backend orchestrating persistent AuditRuns, IFC4 + BOQ + Rates + Observations ingestion,
+deterministic Modes A/B/C verification, revision-scoped ReviewerDecisions & run-scoped Excel export."""
 from __future__ import annotations
 
 import json
@@ -12,22 +12,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from audit_engine.models import AuditReport, ReviewerDecision
 from audit_engine.runner import run_audit
-from core_bim.contracts import AuditInputBundle, SubmittedBoq
-from core_bim.graph import DesignAsset, PropertyClaim
+from core_bim.contracts import AuditInputBundle, RateEntry, SubmittedBoq
+from core_bim.evidence import Evidence, EvidenceStore
+from core_bim.graph import DesignAsset, ObservationGraph, PropertyClaim
 from core_bim.ifc_ingest import ingest_ifc4_to_graph
 from core_bim.projection import project_quantities
+from geometry.frames import CoordinateFrame, FrameRegistry
 from geometry.primitives import BoxSolid3D, Point3D
 from measurement.exporters.excel import export_audit_workbook
 from synthetic_gen.mechanical_room import MechanicalRoomConfig, generate_mechanical_room
 
 from .scene import build_viewer_scene
+from .store import AuditRunRecord, AuditSessionStore
 
 app = FastAPI(
     title="Spatial Verification API",
-    version="0.1.1",
-    description="Deterministic IFC4 ingestion, BOQ/BOM reconciliation, Mode A/B/C verification & 3D evidence API.",
+    version="0.1.2",
+    description="Persistent AuditRun sessions, IFC4/BOQ/Rate/Scan ingestion, Modes A/B/C & Excel BOM.",
 )
 
 app.add_middleware(
@@ -43,8 +45,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory reviewer decision ledger (kept strictly separate from deterministic AuditFindings)
-_REVIEWER_DECISIONS: Dict[str, List[ReviewerDecision]] = {}
+SESSION_STORE = AuditSessionStore()
 
 
 class DecisionCreateRequest(BaseModel):
@@ -61,6 +62,27 @@ class AuditRunRequest(BaseModel):
 
     bundle: AuditInputBundle
     allowed_lateral_offset_mm: float = 15.0
+
+
+def _serialize_run_response(rec: AuditRunRecord) -> Dict[str, Any]:
+    """Unified response contract returned by EVERY audit endpoint (demo, IFC upload, bundle run, rerun)."""
+    proj = project_quantities(rec.bundle.graph)
+    scene = build_viewer_scene(rec.bundle, rec.report, point_cloud_xyz=rec.point_cloud_xyz)
+    return {
+        "run_id": rec.run_id,
+        "project_id": rec.project_id,
+        "design_revision": rec.design_revision,
+        "allowed_offset_mm": rec.allowed_offset_mm,
+        "ingest_report": rec.ingest_report.model_dump(mode="json") if rec.ingest_report else None,
+        "projection": proj.model_dump(mode="json"),
+        "audit_report": rec.report.model_dump(mode="json"),
+        "scene": scene,
+        "evidence_store": rec.bundle.graph.evidence_store.model_dump(mode="json"),
+        "submitted_boq": rec.bundle.submitted_boq.model_dump(mode="json"),
+        "has_observations": bool(rec.bundle.graph.observations),
+        "has_boq_lines": bool(rec.bundle.submitted_boq.lines),
+        "has_rates": bool(rec.bundle.rates),
+    }
 
 
 def _build_demo_bundle(seed: int, allowed_offset_mm: float, include_clearance_clash: bool):
@@ -140,18 +162,8 @@ def get_demo_mechanical_room(
 ) -> Dict[str, Any]:
     bundle, _, cloud = _build_demo_bundle(seed, allowed_offset_mm, include_clearance_clash)
     report = run_audit(bundle, allowed_lateral_offset_mm=allowed_offset_mm)
-    report.reviewer_decisions = list(_REVIEWER_DECISIONS.get(bundle.project_id, []))
-    proj = project_quantities(bundle.graph)
-    scene = build_viewer_scene(bundle, report, point_cloud_xyz=cloud)
-    return {
-        "project_id": bundle.project_id,
-        "allowed_offset_mm": allowed_offset_mm,
-        "projection": proj.model_dump(mode="json"),
-        "audit_report": report.model_dump(mode="json"),
-        "scene": scene,
-        "evidence_store": bundle.graph.evidence_store.model_dump(mode="json"),
-        "submitted_boq": bundle.submitted_boq.model_dump(mode="json"),
-    }
+    rec = SESSION_STORE.save_run(bundle, report, allowed_offset_mm=allowed_offset_mm, point_cloud_xyz=cloud)
+    return _serialize_run_response(rec)
 
 
 @app.get("/api/v1/demo/mechanical-room/excel")
@@ -162,7 +174,7 @@ def export_demo_excel(
 ) -> Response:
     bundle, _, _ = _build_demo_bundle(seed, allowed_offset_mm, include_clearance_clash)
     report = run_audit(bundle, allowed_lateral_offset_mm=allowed_offset_mm)
-    report.reviewer_decisions = list(_REVIEWER_DECISIONS.get(bundle.project_id, []))
+    report.reviewer_decisions = SESSION_STORE.matching_decisions_for_report(bundle.project_id, report)
     xlsx_bytes = export_audit_workbook(bundle, report)
     return Response(
         content=xlsx_bytes,
@@ -174,14 +186,8 @@ def export_demo_excel(
 @app.post("/api/v1/audit/run")
 def run_audit_endpoint(req: AuditRunRequest) -> Dict[str, Any]:
     report = run_audit(req.bundle, allowed_lateral_offset_mm=req.allowed_lateral_offset_mm)
-    report.reviewer_decisions = list(_REVIEWER_DECISIONS.get(req.bundle.project_id, []))
-    proj = project_quantities(req.bundle.graph)
-    scene = build_viewer_scene(req.bundle, report)
-    return {
-        "projection": proj.model_dump(mode="json"),
-        "audit_report": report.model_dump(mode="json"),
-        "scene": scene,
-    }
+    rec = SESSION_STORE.save_run(req.bundle, report, allowed_offset_mm=req.allowed_lateral_offset_mm)
+    return _serialize_run_response(rec)
 
 
 @app.post("/api/v1/audit/ifc")
@@ -190,6 +196,8 @@ async def audit_uploaded_ifc(
     project_id: Optional[str] = Form(default=None),
     design_revision: str = Form(default="IFC-REV-1"),
     submitted_boq_json: Optional[str] = Form(default=None),
+    rates_json: Optional[str] = Form(default=None),
+    observations_json: Optional[str] = Form(default=None),
     allowed_offset_mm: float = Form(default=15.0),
 ) -> Dict[str, Any]:
     if not ifc_file.filename or not ifc_file.filename.lower().endswith(".ifc"):
@@ -212,6 +220,7 @@ async def audit_uploaded_ifc(
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"IFC ingestion failed: {exc}") from exc
 
+    # Optional submitted BOQ
     if submitted_boq_json:
         try:
             boq = SubmittedBoq.model_validate(json.loads(submitted_boq_json))
@@ -219,10 +228,52 @@ async def audit_uploaded_ifc(
             raise HTTPException(status_code=422, detail=f"Invalid submitted_boq_json: {exc}") from exc
     else:
         boq = SubmittedBoq(
-            submission_id=f"BOQ-{graph.project_id}-EMPTY",
+            submission_id=f"BOQ-{graph.project_id}-NONE",
             contractor_name="None Uploaded",
             lines=[],
         )
+
+    # Optional rate card (dict of asset_type -> RateEntry)
+    rates: Dict[str, RateEntry] = {}
+    if rates_json:
+        try:
+            raw_rates = json.loads(rates_json)
+            if not isinstance(raw_rates, dict):
+                raise ValueError("rates_json must be a JSON object mapping asset_type -> RateEntry")
+            rates = {k: RateEntry.model_validate(v) for k, v in raw_rates.items()}
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid rates_json: {exc}") from exc
+
+    # Optional registered scan observations + frames + evidence
+    if observations_json:
+        try:
+            obs_payload = json.loads(observations_json)
+            extra_frames = list(graph.frames.frames)
+            existing_fids = {f.frame_id for f in extra_frames}
+            for f_raw in obs_payload.get("frames", []):
+                cf = CoordinateFrame.model_validate(f_raw)
+                if cf.frame_id not in existing_fids:
+                    extra_frames.append(cf)
+                    existing_fids.add(cf.frame_id)
+            extra_evs = list(graph.evidence_store.items)
+            existing_eids = {e.evidence_id for e in extra_evs}
+            for e_raw in obs_payload.get("evidence", []):
+                ev = Evidence.model_validate(e_raw)
+                if ev.evidence_id not in existing_eids:
+                    extra_evs.append(ev)
+                    existing_eids.add(ev.evidence_id)
+            raw_obs_graphs = obs_payload.get("observations", [])
+            obs_graphs = [ObservationGraph.model_validate(og) for og in raw_obs_graphs]
+            graph = type(graph).model_validate(
+                {
+                    **graph.model_dump(),
+                    "frames": FrameRegistry(frames=extra_frames).model_dump(),
+                    "evidence_store": EvidenceStore(items=extra_evs).model_dump(),
+                    "observations": [og.model_dump() for og in obs_graphs],
+                }
+            )
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid observations_json: {exc}") from exc
 
     bundle = AuditInputBundle(
         project_id=graph.project_id,
@@ -231,24 +282,82 @@ async def audit_uploaded_ifc(
         seed=0,
         graph=graph,
         submitted_boq=boq,
+        rates=rates,
     )
     report = run_audit(bundle, allowed_lateral_offset_mm=allowed_offset_mm)
-    report.reviewer_decisions = list(_REVIEWER_DECISIONS.get(bundle.project_id, []))
-    proj = project_quantities(graph)
-    scene = build_viewer_scene(bundle, report)
-    return {
-        "ingest_report": ingest_report.model_dump(mode="json"),
-        "projection": proj.model_dump(mode="json"),
-        "audit_report": report.model_dump(mode="json"),
-        "scene": scene,
-        "evidence_store": graph.evidence_store.model_dump(mode="json"),
-    }
+    rec = SESSION_STORE.save_run(
+        bundle, report, allowed_offset_mm=allowed_offset_mm, ingest_report=ingest_report
+    )
+    return _serialize_run_response(rec)
+
+
+@app.get("/api/v1/runs/{run_id}")
+def get_audit_run(run_id: str) -> Dict[str, Any]:
+    rec = SESSION_STORE.get_run(run_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"Unknown audit run: {run_id}")
+    return _serialize_run_response(rec)
+
+
+@app.post("/api/v1/runs/{run_id}/rerun")
+def rerun_audit_with_tolerance(
+    run_id: str,
+    allowed_offset_mm: float = Query(default=15.0, ge=1.0, le=100.0),
+) -> Dict[str, Any]:
+    """Re-evaluate the SAME uploaded/loaded project at a new tolerance without reverting to demo."""
+    rec = SESSION_STORE.get_run(run_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"Unknown audit run: {run_id}")
+    report = run_audit(rec.bundle, allowed_lateral_offset_mm=allowed_offset_mm)
+    new_rec = SESSION_STORE.save_run(
+        rec.bundle,
+        report,
+        allowed_offset_mm=allowed_offset_mm,
+        point_cloud_xyz=rec.point_cloud_xyz,
+        ingest_report=rec.ingest_report,
+    )
+    return _serialize_run_response(new_rec)
+
+
+@app.get("/api/v1/runs/{run_id}/excel")
+def export_run_excel(run_id: str) -> Response:
+    """Export the 4-sheet Excel workbook strictly for THIS audit run & project."""
+    rec = SESSION_STORE.get_run(run_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"Unknown audit run: {run_id}")
+    xlsx_bytes = export_audit_workbook(rec.bundle, rec.report)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{rec.project_id}_{rec.design_revision}_{rec.run_id}_audit_bom.xlsx"'
+            )
+        },
+    )
+
+
+@app.post("/api/v1/runs/{run_id}/decisions")
+def record_run_decision(run_id: str, payload: DecisionCreateRequest) -> Dict[str, Any]:
+    try:
+        dec = SESSION_STORE.record_decision_for_run(
+            run_id=run_id,
+            finding_id=payload.finding_id,
+            reviewer_id=payload.reviewer_id,
+            decision=payload.decision,
+            note=payload.note,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return dec.model_dump(mode="json")
 
 
 @app.post("/api/v1/export/excel")
 def export_bundle_excel(req: AuditRunRequest) -> Response:
     report = run_audit(req.bundle, allowed_lateral_offset_mm=req.allowed_lateral_offset_mm)
-    report.reviewer_decisions = list(_REVIEWER_DECISIONS.get(req.bundle.project_id, []))
+    report.reviewer_decisions = SESSION_STORE.matching_decisions_for_report(req.bundle.project_id, report)
     xlsx_bytes = export_audit_workbook(req.bundle, report)
     return Response(
         content=xlsx_bytes,
@@ -259,19 +368,26 @@ def export_bundle_excel(req: AuditRunRequest) -> Response:
 
 @app.post("/api/v1/projects/{project_id}/decisions")
 def record_reviewer_decision(project_id: str, payload: DecisionCreateRequest) -> Dict[str, Any]:
+    """Attach a reviewer decision strictly to the latest AuditRun (and exact finding fingerprint)
+    for `project_id`, so it NEVER carries over into a changed design revision or modified BOQ."""
+    rec = SESSION_STORE.latest_run_for_project(project_id)
+    if rec is None:
+        raise HTTPException(
+            status_code=404, detail=f"No audit run recorded for project {project_id!r}"
+        )
     try:
-        dec = ReviewerDecision(
+        dec = SESSION_STORE.record_decision_for_run(
+            run_id=rec.run_id,
             finding_id=payload.finding_id,
             reviewer_id=payload.reviewer_id,
-            decision=payload.decision,  # type: ignore[arg-type]
+            decision=payload.decision,
             note=payload.note,
         )
-    except ValidationError as exc:
+    except (ValueError, ValidationError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    _REVIEWER_DECISIONS.setdefault(project_id, []).append(dec)
     return dec.model_dump(mode="json")
 
 
 @app.get("/api/v1/projects/{project_id}/decisions")
 def list_reviewer_decisions(project_id: str) -> List[Dict[str, Any]]:
-    return [d.model_dump(mode="json") for d in _REVIEWER_DECISIONS.get(project_id, [])]
+    return [d.model_dump(mode="json") for d in SESSION_STORE.list_project_decision_history(project_id)]

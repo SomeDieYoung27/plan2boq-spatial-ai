@@ -1,4 +1,5 @@
 export type Disposition = "pass" | "review" | "fail";
+export type AssetVerdict = Disposition | "unchecked";
 export type ColorMode = "verdict" | "type" | "provenance";
 
 export interface CylinderGeom {
@@ -42,7 +43,8 @@ export interface SceneAsset {
   tag: string;
   level_id: string;
   geometry: WorldGeom;
-  verdict: Disposition;
+  geometry_quality: string;
+  verdict: AssetVerdict;
   provenance: string;
   finding_ids: string[];
   evidence_ids: string[];
@@ -70,6 +72,7 @@ export interface SceneData {
     min: [number, number, number];
     max: [number, number, number];
     center: [number, number, number];
+    radius: number;
   };
 }
 
@@ -87,6 +90,7 @@ export interface AuditFinding {
   rule_version: string;
   mode: "mode_a" | "mode_b" | "mode_c" | "mode_d";
   asset_id: string;
+  related_asset_ids: string[];
   design_revision: string;
   evidence_ids: string[];
   expected_value: number | null;
@@ -104,6 +108,8 @@ export interface ReviewerDecision {
   reviewer_id: string;
   decision: "accepted" | "overridden" | "dismissed";
   note: string;
+  design_revision?: string | null;
+  run_id?: string | null;
   timestamp: string;
 }
 
@@ -115,15 +121,25 @@ export interface AuditReport {
   reviewer_decisions: ReviewerDecision[];
 }
 
-export interface DemoAuditPayload {
+export interface IngestReport {
+  source_file: string;
+  ifc_schema: string;
+  unit_scale_to_m: number;
+  total_ifc_elements: number;
+  ingested_assets: number;
+  skipped_elements: string[];
+  validation_errors: string[];
+}
+
+export interface AuditRunPayload {
+  run_id: string;
   project_id: string;
-  allowed_offset_mm?: number;
-  ingest_report?: {
-    source_file: string;
-    ifc_schema: string;
-    ingested_assets: number;
-    validation_errors: string[];
-  };
+  design_revision: string;
+  allowed_offset_mm: number;
+  ingest_report: IngestReport | null;
   audit_report: AuditReport;
   scene: SceneData;
+  has_observations: boolean;
+  has_boq_lines: boolean;
+  has_rates: boolean;
 }

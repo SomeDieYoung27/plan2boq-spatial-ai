@@ -1,22 +1,19 @@
 """Real IfcOpenShell IFC4/IFC2x3 ingestion into strict 3-graph DesignGraph + EvidenceStore.
 
-Handles independently authored IFC files from Revit, Tekla, Navisworks, BlenderBIM, etc.:
-- Automatic IFC project length unit scaling (mm, cm, ft, in -> strict SI metres)
-- Nested `IfcObjectPlacement` composition into project `"world"` frame
-- Dual geometry extraction:
-  1. Exact parametric extraction for `IfcExtrudedAreaSolid` (`IfcCircleProfileDef` -> `CylinderSegment3D`,
-     `IfcRectangleProfileDef` -> `BoxSolid3D`)
-  2. General `ifcopenshell.geom` tessellation fallback for `IfcFacetedBrep`, `IfcTriangulatedFaceSet`,
-     `IfcSweptDiskSolid`, `IfcBooleanClippingResult`, and arbitrary complex MEP/equipment meshes
-- Preserves persistent `asset_id` (`Pset_SpatialVerification.AssetId` when present, else `ifc-<GlobalId>`)
-- Extracts `PropertyClaim`s from IFC `Qto_*` base quantities and geometry with explicit `Evidence` provenance
+Phase 1.1 upgrades:
+- Composes full placement hierarchy: ObjectPlacement @ Solid.Position @ SweptArea.Position (2D profile offset!)
+- Reads explicit IFC quantity units (`IfcQuantityLength.Unit`) before falling back to project length units
+- Preserves BOTH geometric length claims AND IFC Qto length claims separately so disagreements
+  surface as conflicts / quarantined quantities rather than being silently overwritten
+- Classifies `geometry_quality` ∈ {exact_parametric, exact_mesh, fitted_primitive, bounding_envelope, assumed}
+- Uploaded IFCs default to `is_approved_baseline=False` (never auto-blessed as approved baseline)
 """
 from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Tuple
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,7 +31,14 @@ from .graph import (
     PropertyClaim,
 )
 
-# Map standard IFC4 / IFC2x3 entity classes into Archetype A AssetType
+GeometryQuality = Literal[
+    "exact_parametric",
+    "exact_mesh",
+    "fitted_primitive",
+    "bounding_envelope",
+    "assumed",
+]
+
 _ASSET_TYPE_BY_IFC_CLASS: Dict[str, AssetType] = {
     "IfcPipeSegment": "pipe_run",
     "IfcFlowSegment": "pipe_run",
@@ -64,6 +68,25 @@ _ASSET_TYPE_BY_IFC_CLASS: Dict[str, AssetType] = {
     "IfcSpace": "room",
 }
 
+_SI_PREFIX_SCALE: Dict[Optional[str], float] = {
+    None: 1.0,
+    "MILLI": 1e-3,
+    "CENTI": 1e-2,
+    "DECI": 1e-1,
+    "KILO": 1e3,
+    "MICRO": 1e-6,
+}
+
+_IMPERIAL_LENGTH_TO_M: Dict[str, float] = {
+    "FOOT": 0.3048,
+    "FEET": 0.3048,
+    "FT": 0.3048,
+    "INCH": 0.0254,
+    "INCHES": 0.0254,
+    "IN": 0.0254,
+    "YARD": 0.9144,
+}
+
 
 class IfcIngestReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -77,11 +100,56 @@ class IfcIngestReport(BaseModel):
     validation_errors: List[str] = Field(default_factory=list)
 
 
+def _ifc_unit_to_metres(unit_entity: object, default_project_scale: float) -> float:
+    """Resolve an explicit IFC length unit entity into a multiplier to SI metres."""
+    if unit_entity is None:
+        return default_project_scale
+    if unit_entity.is_a("IfcSIUnit"):
+        name = (getattr(unit_entity, "Name", None) or "").upper()
+        prefix = getattr(unit_entity, "Prefix", None)
+        if name == "METRE":
+            return _SI_PREFIX_SCALE.get(prefix.upper() if prefix else None, default_project_scale)
+    if unit_entity.is_a("IfcConversionBasedUnit"):
+        name = (getattr(unit_entity, "Name", None) or "").upper()
+        if name in _IMPERIAL_LENGTH_TO_M:
+            return _IMPERIAL_LENGTH_TO_M[name]
+        cf = getattr(unit_entity, "ConversionFactor", None)
+        if cf is not None and getattr(cf, "ValueComponent", None) is not None:
+            factor_val = float(cf.ValueComponent.wrappedValue)
+            base_scale = _ifc_unit_to_metres(getattr(cf, "UnitComponent", None), 1.0)
+            return factor_val * base_scale
+    return default_project_scale
+
+
+def _profile_2d_placement_matrix(profile: object) -> np.ndarray:
+    """Build 4x4 homogeneous transform for IfcParameterizedProfileDef.Position (IfcAxis2Placement2D)."""
+    mat = np.eye(4, dtype=np.float64)
+    pos = getattr(profile, "Position", None)
+    if pos is None:
+        return mat
+    loc = getattr(pos, "Location", None)
+    if loc is not None and getattr(loc, "Coordinates", None):
+        coords = list(loc.Coordinates)
+        mat[0, 3] = float(coords[0]) if len(coords) > 0 else 0.0
+        mat[1, 3] = float(coords[1]) if len(coords) > 1 else 0.0
+    ref_dir = getattr(pos, "RefDirection", None)
+    if ref_dir is not None and getattr(ref_dir, "DirectionRatios", None):
+        dr = list(ref_dir.DirectionRatios)
+        rx = float(dr[0]) if len(dr) > 0 else 1.0
+        ry = float(dr[1]) if len(dr) > 1 else 0.0
+        n = math.hypot(rx, ry)
+        if n > 1e-12:
+            c, s = rx / n, ry / n
+            mat[0, 0], mat[0, 1] = c, -s
+            mat[1, 0], mat[1, 1] = s, c
+    return mat
+
+
 def _extract_parametric_geometry(
     prod: object,
     unit_scale: float,
-) -> Optional[Geometry3D]:
-    """Exact world-frame geometry extraction for IfcExtrudedAreaSolid (circles & rectangles)."""
+) -> Optional[Tuple[Geometry3D, GeometryQuality]]:
+    """Exact world-frame geometry extraction composing Object @ Solid @ Profile placements."""
     import ifcopenshell.util.placement
 
     if getattr(prod, "ObjectPlacement", None) is None or getattr(prod, "Representation", None) is None:
@@ -90,7 +158,8 @@ def _extract_parametric_geometry(
         (r for r in prod.Representation.Representations if r.RepresentationIdentifier == "Body"),
         None,
     )
-    if body is None or not body.Items:
+    if body is None or not body.Items or len(body.Items) != 1:
+        # Multi-item bodies fall through to full tessellation so nothing is silently dropped
         return None
 
     solid = body.Items[0]
@@ -103,14 +172,20 @@ def _extract_parametric_geometry(
         if solid.Position is not None
         else np.eye(4, dtype=np.float64)
     )
-    full = placement @ solid_pos
+    profile = solid.SweptArea
+    profile_pos = _profile_2d_placement_matrix(profile)
+
+    # Full transform chain: ObjectPlacement @ SolidPosition @ Profile2DPosition
+    full = placement @ solid_pos @ profile_pos
     origin_m = full[:3, 3] * unit_scale
 
+    # Extrusion direction is defined in SolidPosition frame (not profile 2D frame)
+    solid_world = placement @ solid_pos
     dir_ratios = np.asarray(solid.ExtrudedDirection.DirectionRatios, dtype=np.float64)
     dir_norm = float(np.linalg.norm(dir_ratios))
     if dir_norm <= 1e-12:
         return None
-    w_axis = full[:3, :3] @ (dir_ratios / dir_norm)
+    w_axis = solid_world[:3, :3] @ (dir_ratios / dir_norm)
     w_axis_norm = float(np.linalg.norm(w_axis))
     if w_axis_norm <= 1e-12:
         return None
@@ -120,16 +195,18 @@ def _extract_parametric_geometry(
     if depth_m <= 1e-6:
         return None
 
-    profile = solid.SweptArea
     if profile.is_a("IfcCircleProfileDef"):
         radius_m = float(profile.Radius) * unit_scale
         if radius_m <= 1e-6:
             return None
         end_m = origin_m + w_axis * depth_m
-        return CylinderSegment3D(
-            start=Point3D(x=float(origin_m[0]), y=float(origin_m[1]), z=float(origin_m[2])),
-            end=Point3D(x=float(end_m[0]), y=float(end_m[1]), z=float(end_m[2])),
-            radius_m=radius_m,
+        return (
+            CylinderSegment3D(
+                start=Point3D(x=float(origin_m[0]), y=float(origin_m[1]), z=float(origin_m[2])),
+                end=Point3D(x=float(end_m[0]), y=float(end_m[1]), z=float(end_m[2])),
+                radius_m=radius_m,
+            ),
+            "exact_parametric",
         )
 
     if profile.is_a("IfcRectangleProfileDef"):
@@ -138,18 +215,19 @@ def _extract_parametric_geometry(
         sz = depth_m
         if sx <= 1e-6 or sy <= 1e-6 or sz <= 1e-6:
             return None
-        # Compute world center (midway along extrusion axis) and yaw from local X axis
         center_m = origin_m + w_axis * (0.5 * sz)
-        # Only use direct BoxSolid3D when extrusion axis is vertical; otherwise fall back to tessellation
         if abs(abs(float(w_axis[2])) - 1.0) < 1e-3:
             local_x_world = full[:3, 0]
             yaw = math.atan2(float(local_x_world[1]), float(local_x_world[0]))
-            return BoxSolid3D(
-                center=Point3D(x=float(center_m[0]), y=float(center_m[1]), z=float(center_m[2])),
-                size_x=sx,
-                size_y=sy,
-                size_z=sz,
-                yaw_rad=yaw,
+            return (
+                BoxSolid3D(
+                    center=Point3D(x=float(center_m[0]), y=float(center_m[1]), z=float(center_m[2])),
+                    size_x=sx,
+                    size_y=sy,
+                    size_z=sz,
+                    yaw_rad=yaw,
+                ),
+                "exact_parametric",
             )
     return None
 
@@ -158,8 +236,8 @@ def _extract_tessellated_geometry(
     prod: object,
     asset_type: AssetType,
     geom_settings: object,
-) -> Optional[Geometry3D]:
-    """General fallback via ifcopenshell.geom tessellation (already outputs SI metres in world coords)."""
+) -> Optional[Tuple[Geometry3D, GeometryQuality]]:
+    """General fallback via ifcopenshell.geom tessellation (world SI metres)."""
     import ifcopenshell.geom
 
     try:
@@ -175,7 +253,6 @@ def _extract_tessellated_geometry(
     maxs = verts.max(axis=0)
     spans = maxs - mins
 
-    # For pipe segments with complex geometry (e.g., IfcSweptDiskSolid / Brep), fit principal axis cylinder
     if asset_type == "pipe_run":
         centered = verts - verts.mean(axis=0)
         cov = np.cov(centered.T)
@@ -192,23 +269,54 @@ def _extract_tessellated_geometry(
             mean_pt = verts.mean(axis=0)
             start_pt = mean_pt + axis * lo
             end_pt = mean_pt + axis * hi
-            return CylinderSegment3D(
-                start=Point3D(x=float(start_pt[0]), y=float(start_pt[1]), z=float(start_pt[2])),
-                end=Point3D(x=float(end_pt[0]), y=float(end_pt[1]), z=float(end_pt[2])),
-                radius_m=radius_m,
+            return (
+                CylinderSegment3D(
+                    start=Point3D(x=float(start_pt[0]), y=float(start_pt[1]), z=float(start_pt[2])),
+                    end=Point3D(x=float(end_pt[0]), y=float(end_pt[1]), z=float(end_pt[2])),
+                    radius_m=radius_m,
+                ),
+                "fitted_primitive",
             )
 
-    # BoxSolid3D bounding envelope (clamp tiny degenerate thickness to 1 mm if planar)
     sx = max(float(spans[0]), 0.001)
     sy = max(float(spans[1]), 0.001)
     sz = max(float(spans[2]), 0.001)
     center = 0.5 * (mins + maxs)
-    return BoxSolid3D(
-        center=Point3D(x=float(center[0]), y=float(center[1]), z=float(center[2])),
-        size_x=sx,
-        size_y=sy,
-        size_z=sz,
+    return (
+        BoxSolid3D(
+            center=Point3D(x=float(center[0]), y=float(center[1]), z=float(center[2])),
+            size_x=sx,
+            size_y=sy,
+            size_z=sz,
+        ),
+        "bounding_envelope",
     )
+
+
+def _extract_ifc_length_quantities(
+    prod: object,
+    default_unit_scale: float,
+) -> List[Tuple[str, str, float]]:
+    """Inspect raw IfcElementQuantity entities so explicit `IfcQuantityLength.Unit` is respected!
+    Returns list of (qto_set_name, quantity_field_name, length_in_metres).
+    """
+    results: List[Tuple[str, str, float]] = []
+    for rel in getattr(prod, "IsDefinedBy", ()) or ():
+        if not rel.is_a("IfcRelDefinesByProperties"):
+            continue
+        pdef = rel.RelatingPropertyDefinition
+        if pdef is None or not pdef.is_a("IfcElementQuantity"):
+            continue
+        qto_name = str(getattr(pdef, "Name", None) or "IfcElementQuantity")
+        for q in getattr(pdef, "Quantities", ()) or ():
+            if q.is_a("IfcQuantityLength") and getattr(q, "LengthValue", None) is not None:
+                q_name = str(getattr(q, "Name", None) or "Length")
+                if q_name.lower() in ("length", "netlength", "grosslength"):
+                    scale = _ifc_unit_to_metres(getattr(q, "Unit", None), default_unit_scale)
+                    val_m = float(q.LengthValue) * scale
+                    if math.isfinite(val_m) and val_m > 1e-6:
+                        results.append((qto_name, q_name, val_m))
+    return results
 
 
 def _find_storey_id(prod: object, storey_map: Dict[str, str], default_level_id: str) -> str:
@@ -227,6 +335,7 @@ def ingest_ifc4_to_graph(
     source_id: Optional[str] = None,
     validate_schema: bool = True,
     uncertainty_mm: float = 1.0,
+    is_approved_baseline: bool = False,
 ) -> Tuple[AssetIdentityGraph, IfcIngestReport]:
     """Ingest an independently authored IFC4/IFC2x3 file into a validated AssetIdentityGraph."""
     import ifcopenshell
@@ -254,9 +363,10 @@ def ingest_ifc4_to_graph(
         or ifc_path.stem
     )
     resolved_source_id = source_id or ifc_path.name
-    ev_id = f"ev-ifc-{ifc_path.stem}-{design_revision}".replace(" ", "_")
+    base_ev_prefix = f"ev-ifc-{ifc_path.stem}-{design_revision}".replace(" ", "_")
+    ev_geom_id = f"{base_ev_prefix}-geom"
+    ev_qto_id = f"{base_ev_prefix}-qto"
 
-    # Extract levels from IfcBuildingStorey (sorted by elevation)
     storeys = model.by_type("IfcBuildingStorey")
     levels: List[LevelDef] = []
     storey_map: Dict[str, str] = {}
@@ -273,19 +383,33 @@ def ingest_ifc4_to_graph(
         levels.append(LevelDef(level_id="L0-default", name="Default Level", elevation_m=0.0))
     default_level_id = levels[0].level_id
 
-    ev = Evidence(
-        evidence_id=ev_id,
-        source_type="ifc",
-        source_id=resolved_source_id,
-        source_revision=design_revision,
-        extraction_method="ifc_parser",
-        confidence=0.98,
-        uncertainty_mm=uncertainty_mm,
-        coordinate_frame="world",
-        timestamp=datetime.now(timezone.utc),
-        status="active",
-    )
-    store = EvidenceStore(items=[ev])
+    now_ts = datetime.now(timezone.utc)
+    ev_items: List[Evidence] = [
+        Evidence(
+            evidence_id=ev_geom_id,
+            source_type="ifc",
+            source_id=resolved_source_id,
+            source_revision=design_revision,
+            extraction_method="ifc_parser",
+            confidence=0.98,
+            uncertainty_mm=uncertainty_mm,
+            coordinate_frame="world",
+            timestamp=now_ts,
+            status="active",
+        ),
+        Evidence(
+            evidence_id=ev_qto_id,
+            source_type="schedule",
+            source_id=f"{resolved_source_id}#Qto",
+            source_revision=design_revision,
+            extraction_method="ifc_parser",
+            confidence=0.95,
+            uncertainty_mm=0.0,
+            coordinate_frame="world",
+            timestamp=now_ts,
+            status="active",
+        ),
+    ]
     frames = FrameRegistry(
         frames=[CoordinateFrame(frame_id="world", parent_frame_id=None, description="IFC project world frame (m)")]
     )
@@ -307,7 +431,6 @@ def ingest_ifc4_to_graph(
 
         psets = ifcopenshell.util.element.get_psets(prod)
         sv_pset = psets.get("Pset_SpatialVerification", {})
-        qtos = ifcopenshell.util.element.get_psets(prod, qtos_only=True)
 
         asset_id = str(sv_pset.get("AssetId") or f"ifc-{prod.GlobalId}")
         if asset_id in seen_asset_ids:
@@ -317,34 +440,41 @@ def ingest_ifc4_to_graph(
         tag = str(sv_pset.get("Tag") or getattr(prod, "Tag", None) or prod.Name or prod.GlobalId[:8])
         level_id = _find_storey_id(prod, storey_map, default_level_id)
 
-        geom = _extract_parametric_geometry(prod, unit_scale)
-        if geom is None:
-            geom = _extract_tessellated_geometry(prod, asset_type, geom_settings)
-        if geom is None:
+        extracted = _extract_parametric_geometry(prod, unit_scale)
+        if extracted is None:
+            extracted = _extract_tessellated_geometry(prod, asset_type, geom_settings)
+        if extracted is None:
             skipped.append(f"{ifc_cls}:{prod.GlobalId} (no extractable 3D geometry)")
             continue
+        geom, geom_quality = extracted
 
         claims: List[PropertyClaim] = []
         if isinstance(geom, CylinderSegment3D):
-            # Prefer explicit Qto Length if present and positive, else exact geometry length
-            qto_len = None
-            for qdata in qtos.values():
-                if isinstance(qdata, dict) and qdata.get("Length") is not None:
-                    cand = float(qdata["Length"]) * unit_scale
-                    if cand > 1e-4:
-                        qto_len = cand
-                        break
-            length_m = qto_len if qto_len is not None else geom.length_m
+            # Always preserve the independent geometric solid length claim
             claims.append(
                 PropertyClaim(
-                    claim_id=f"clm-{asset_id}-len",
+                    claim_id=f"clm-{asset_id}-len-geom",
                     property_name="length_m",
-                    value=round(length_m, 6),
+                    value=round(geom.length_m, 6),
                     unit="m",
                     origin="measured",
-                    evidence_id=ev_id,
+                    evidence_id=ev_geom_id,
                 )
             )
+            # Also preserve explicit IFC Qto length claims independently (so conflicts quarantine!)
+            for q_idx, (qto_set, q_field, q_len_m) in enumerate(
+                _extract_ifc_length_quantities(prod, unit_scale)
+            ):
+                claims.append(
+                    PropertyClaim(
+                        claim_id=f"clm-{asset_id}-len-qto-{q_idx}",
+                        property_name="length_m",
+                        value=round(q_len_m, 6),
+                        unit="m",
+                        origin="schedule",
+                        evidence_id=ev_qto_id,
+                    )
+                )
             claims.append(
                 PropertyClaim(
                     claim_id=f"clm-{asset_id}-dia",
@@ -352,7 +482,7 @@ def ingest_ifc4_to_graph(
                     value=round(geom.diameter_mm, 3),
                     unit="mm",
                     origin="measured",
-                    evidence_id=ev_id,
+                    evidence_id=ev_geom_id,
                 )
             )
         elif isinstance(geom, BoxSolid3D):
@@ -363,11 +493,15 @@ def ingest_ifc4_to_graph(
                     value=round(geom.volume(), 6),
                     unit="m3",
                     origin="derived",
-                    evidence_id=ev_id,
+                    evidence_id=ev_geom_id,
                 )
             )
 
-        meta: Dict[str, str] = {"ifc_class": ifc_cls, "ifc_global_id": str(prod.GlobalId)}
+        meta: Dict[str, str] = {
+            "ifc_class": ifc_cls,
+            "ifc_global_id": str(prod.GlobalId),
+            "geometry_quality": geom_quality,
+        }
         if prod.Name:
             meta["ifc_name"] = str(prod.Name)
 
@@ -384,10 +518,11 @@ def ingest_ifc4_to_graph(
             )
         )
 
+    store = EvidenceStore(items=ev_items)
     design = DesignGraph(
         project_id=resolved_project_id,
         design_revision=design_revision,
-        is_approved_baseline=True,
+        is_approved_baseline=is_approved_baseline,
         levels=levels,
         assets=assets,
     )

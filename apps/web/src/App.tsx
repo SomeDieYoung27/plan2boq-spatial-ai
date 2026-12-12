@@ -1,62 +1,124 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, RefreshCw, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, RefreshCw, Upload, X } from "lucide-react";
 import {
   fetchDemoMechanicalRoom,
-  getDemoExcelUrl,
-  submitReviewerDecision,
-  uploadIfcForAudit,
+  getRunExcelUrl,
+  rerunAuditRun,
+  submitRunDecision,
+  uploadIfcAuditPackage,
 } from "./api/client";
 import { AuditPanel } from "./components/AuditPanel";
 import { SpatialViewport } from "./components/SpatialViewport";
-import type { AuditFinding, ColorMode, DemoAuditPayload } from "./types/spatial";
+import type { AuditFinding, AuditRunPayload, ColorMode } from "./types/spatial";
 
 export function App() {
-  const [payload, setPayload] = useState<DemoAuditPayload | null>(null);
+  const [payload, setPayload] = useState<AuditRunPayload | null>(null);
   const [allowedOffsetMm, setAllowedOffsetMm] = useState<number>(15);
   const [colorMode, setColorMode] = useState<ColorMode>("verdict");
   const [showPointCloud, setShowPointCloud] = useState<boolean>(true);
   const [showObserved, setShowObserved] = useState<boolean>(true);
   const [showClearance, setShowClearance] = useState<boolean>(true);
-  const [sectionCutZ, setSectionCutZ] = useState<number>(5.0);
+  const [sectionCutZ, setSectionCutZ] = useState<number>(10.0);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<AuditFinding | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadDemo = useCallback(async (tol: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchDemoMechanicalRoom(tol, true);
-      setPayload(data);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? `${err.message} — start API with: uvicorn spatial_api.app:app --reload --port 8000`
-          : "Failed to reach API"
-      );
-    } finally {
-      setLoading(false);
+  // Full Phase 1.1 upload package modal state (IFC + optional BOQ, Rates, Scan Observations)
+  const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
+  const [uploadIfcFile, setUploadIfcFile] = useState<File | null>(null);
+  const [uploadProjectId, setUploadProjectId] = useState<string>("");
+  const [uploadRevision, setUploadRevision] = useState<string>("IFC-REV-1");
+  const [uploadBoqJson, setUploadBoqJson] = useState<string>("");
+  const [uploadRatesJson, setUploadRatesJson] = useState<string>("");
+  const [uploadObsJson, setUploadObsJson] = useState<string>("");
+
+  // Monotonic sequence guard to reject stale async responses when switching projects
+  const reqSeqRef = useRef<number>(0);
+
+  const applyPayload = useCallback((data: AuditRunPayload, resetSelection: boolean) => {
+    setPayload(data);
+    setAllowedOffsetMm(data.allowed_offset_mm);
+    const maxZ = Math.ceil((data.scene.bounds.max[2] ?? 5) + 1.5);
+    setSectionCutZ(maxZ);
+    if (resetSelection) {
+      setSelectedFinding(null);
+      setSelectedAssetId(null);
     }
   }, []);
 
-  useEffect(() => {
-    void loadDemo(allowedOffsetMm);
-  }, [allowedOffsetMm, loadDemo]);
+  const loadDemo = useCallback(
+    async (tol: number) => {
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await fetchDemoMechanicalRoom(tol, true);
+        if (seq !== reqSeqRef.current) return;
+        applyPayload(data, true);
+      } catch (err) {
+        if (seq !== reqSeqRef.current) return;
+        setError(
+          err instanceof Error
+            ? `${err.message} — start API with: uvicorn spatial_api.app:app --reload --port 8000`
+            : "Failed to reach API"
+        );
+      } finally {
+        if (seq === reqSeqRef.current) setLoading(false);
+      }
+    },
+    [applyPayload]
+  );
 
-  const handleIfcUpload = async (file: File) => {
+  // Initial demo load once on mount (subsequent tolerance changes rerun the ACTIVE run_id!)
+  useEffect(() => {
+    void loadDemo(15);
+  }, [loadDemo]);
+
+  const handleToleranceChange = async (newTol: number) => {
+    setAllowedOffsetMm(newTol);
+    if (!payload?.run_id) return;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const data = await uploadIfcForAudit(file, allowedOffsetMm);
-      setPayload(data);
-      setSelectedFinding(null);
-      setSelectedAssetId(null);
+      const updated = await rerunAuditRun(payload.run_id, newTol);
+      if (seq !== reqSeqRef.current) return;
+      setPayload(updated);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      setError(err instanceof Error ? err.message : "Failed to rerun audit");
+    } finally {
+      if (seq === reqSeqRef.current) setLoading(false);
+    }
+  };
+
+  const handleUploadSubmit = async () => {
+    if (!uploadIfcFile) {
+      setError("Select an .ifc file first.");
+      return;
+    }
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await uploadIfcAuditPackage({
+        ifcFile: uploadIfcFile,
+        projectId: uploadProjectId,
+        designRevision: uploadRevision,
+        submittedBoqJson: uploadBoqJson,
+        ratesJson: uploadRatesJson,
+        observationsJson: uploadObsJson,
+        allowedOffsetMm,
+      });
+      if (seq !== reqSeqRef.current) return;
+      applyPayload(data, true);
+      setShowUploadModal(false);
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : "IFC upload failed");
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   };
 
@@ -69,16 +131,16 @@ export function App() {
     findingId: string,
     decision: "accepted" | "overridden" | "dismissed"
   ) => {
-    if (!payload) return;
+    if (!payload?.run_id) return;
     try {
-      const saved = await submitReviewerDecision(
-        payload.project_id,
+      const saved = await submitRunDecision(
+        payload.run_id,
         findingId,
         decision,
         `Recorded via Spatial Evidence Viewer (${decision})`
       );
       setPayload((prev) =>
-        prev
+        prev && prev.run_id === payload.run_id
           ? {
               ...prev,
               audit_report: {
@@ -93,6 +155,19 @@ export function App() {
     }
   };
 
+  const selectedAssetIds = useMemo(() => {
+    const s = new Set<string>();
+    if (selectedAssetId) s.add(selectedAssetId);
+    if (selectedFinding) {
+      s.add(selectedFinding.asset_id);
+      for (const rid of selectedFinding.related_asset_ids) s.add(rid);
+    }
+    return s;
+  }, [selectedAssetId, selectedFinding]);
+
+  const zMin = payload ? Math.floor(payload.scene.bounds.min[2] - 0.5) : 0;
+  const zMax = payload ? Math.ceil(payload.scene.bounds.max[2] + 1.5) : 6;
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -102,41 +177,37 @@ export function App() {
             <div className="brand-title">Spatial Evidence Viewer</div>
             <div className="brand-sub mono">
               {payload
-                ? `${payload.project_id} · ${payload.audit_report.design_revision} · ${payload.scene.assets.length} assets`
+                ? `${payload.project_id} · ${payload.design_revision} · ${payload.run_id} · ${payload.scene.assets.length} assets`
                 : "DesignGraph + ObservationGraph + 3-State Metrology"}
             </div>
           </div>
         </div>
 
         <div className="toolbar">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".ifc"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleIfcUpload(f);
-            }}
-          />
           <button
             className="btn btn-primary"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => setShowUploadModal(true)}
             disabled={loading}
           >
-            <Upload size={14} /> Upload IFC4
+            <Upload size={14} /> Upload Audit Package (.ifc + BOQ)
           </button>
-          <button className="btn" onClick={() => void loadDemo(allowedOffsetMm)} disabled={loading}>
-            <RefreshCw size={14} /> {loading ? "Loading..." : "Mechanical Room Demo"}
+          <button className="btn" onClick={() => void loadDemo(15)} disabled={loading}>
+            <RefreshCw size={14} /> {loading ? "Working..." : "Load Demo Room"}
           </button>
-          <a
-            className="btn"
-            href={getDemoExcelUrl(allowedOffsetMm, true)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <Download size={14} /> Export Audit + BOM (.xlsx)
-          </a>
+          {payload?.run_id ? (
+            <a
+              className="btn"
+              href={getRunExcelUrl(payload.run_id)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <Download size={14} /> Export Run Excel (.xlsx)
+            </a>
+          ) : (
+            <button className="btn" disabled>
+              <Download size={14} /> Export Run Excel (.xlsx)
+            </button>
+          )}
         </div>
       </header>
 
@@ -152,6 +223,111 @@ export function App() {
           }}
         >
           {error}
+        </div>
+      )}
+
+      {showUploadModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.68)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 50,
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: 560,
+              background: "#111620",
+              border: "1px solid rgba(255,255,255,0.12)",
+              borderRadius: 10,
+              padding: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 14 }}>Upload Project Audit Package</strong>
+              <button className="btn" onClick={() => setShowUploadModal(false)}>
+                <X size={14} />
+              </button>
+            </div>
+            <label style={{ fontSize: 12 }}>
+              IFC4 Design File (required):
+              <input
+                type="file"
+                accept=".ifc"
+                onChange={(e) => setUploadIfcFile(e.target.files?.[0] ?? null)}
+                style={{ display: "block", marginTop: 4 }}
+              />
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ fontSize: 12 }}>
+                Project ID (optional):
+                <input
+                  value={uploadProjectId}
+                  onChange={(e) => setUploadProjectId(e.target.value)}
+                  placeholder="Defaults to IFC Project Name"
+                  style={{ width: "100%", marginTop: 4, padding: 6, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 12 }}>
+                Design Revision:
+                <input
+                  value={uploadRevision}
+                  onChange={(e) => setUploadRevision(e.target.value)}
+                  style={{ width: "100%", marginTop: 4, padding: 6, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+                />
+              </label>
+            </div>
+            <label style={{ fontSize: 12 }}>
+              Contractor BOQ JSON (optional):
+              <textarea
+                rows={3}
+                value={uploadBoqJson}
+                onChange={(e) => setUploadBoqJson(e.target.value)}
+                placeholder='{"submission_id":"BOQ-1","contractor_name":"EPC","lines":[...]}'
+                className="mono"
+                style={{ width: "100%", marginTop: 4, padding: 6, fontSize: 11, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+              />
+            </label>
+            <label style={{ fontSize: 12 }}>
+              Rate Card JSON (optional):
+              <textarea
+                rows={2}
+                value={uploadRatesJson}
+                onChange={(e) => setUploadRatesJson(e.target.value)}
+                placeholder='{"pipe_run":{"asset_type":"pipe_run","unit":"m","unit_rate":"185.00","currency":"USD","rate_source":"EPC-2026","effective_date":"2026-12-01"}}'
+                className="mono"
+                style={{ width: "100%", marginTop: 4, padding: 6, fontSize: 11, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+              />
+            </label>
+            <label style={{ fontSize: 12 }}>
+              Registered Scan Observations JSON (optional):
+              <textarea
+                rows={2}
+                value={uploadObsJson}
+                onChange={(e) => setUploadObsJson(e.target.value)}
+                placeholder='{"frames":[...],"evidence":[...],"observations":[...]}'
+                className="mono"
+                style={{ width: "100%", marginTop: 4, padding: 6, fontSize: 11, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+              />
+            </label>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button className="btn" onClick={() => setShowUploadModal(false)}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" onClick={() => void handleUploadSubmit()} disabled={loading}>
+                {loading ? "Auditing..." : "Run Verification Audit"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -194,7 +370,7 @@ export function App() {
             showObserved={showObserved}
             showClearance={showClearance}
             sectionCutZ={sectionCutZ}
-            selectedAssetId={selectedAssetId}
+            selectedAssetIds={selectedAssetIds}
             selectedFinding={selectedFinding}
             onSelectAsset={setSelectedAssetId}
           />
@@ -203,23 +379,23 @@ export function App() {
             <span>Section Cut Z: {sectionCutZ.toFixed(1)} m</span>
             <input
               type="range"
-              min={0.5}
-              max={6.0}
+              min={zMin}
+              max={zMax}
               step={0.1}
               value={sectionCutZ}
               onChange={(e) => setSectionCutZ(Number(e.target.value))}
             />
-            <span>Orbit: drag · Zoom: scroll · Inspect: click 3D asset or finding</span>
+            <span>Orbit: drag · Zoom: scroll · Click 3D asset or finding</span>
           </div>
         </div>
 
         <AuditPanel
-          report={payload?.audit_report ?? null}
+          payload={payload}
           allowedOffsetMm={allowedOffsetMm}
-          onChangeTolerance={setAllowedOffsetMm}
+          onChangeTolerance={(val) => void handleToleranceChange(val)}
           selectedFindingId={selectedFinding?.finding_id ?? null}
           onSelectFinding={handleSelectFinding}
-          onRecordDecision={handleRecordDecision}
+          onRecordDecision={(fid, dec) => void handleRecordDecision(fid, dec)}
         />
       </main>
     </div>

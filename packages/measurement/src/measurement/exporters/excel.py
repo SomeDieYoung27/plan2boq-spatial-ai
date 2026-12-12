@@ -1,4 +1,6 @@
-"""Pure-Python Excel exporter (zero Django): BOQ Reconciliation, Priced BOM, Audit Findings & Decisions."""
+"""Pure-Python Excel exporter (zero Django): BOQ Reconciliation, Priced BOM, Audit Findings & Decisions.
+Uses shared `measurement.pricing.price_quantity` so BOM pricing matches Mode B unit conversion exactly.
+"""
 from __future__ import annotations
 
 import io
@@ -15,6 +17,7 @@ from audit_engine.models import AuditReport
 from core_bim.contracts import AuditInputBundle
 from core_bim.projection import project_quantities
 from geometry.primitives import CylinderSegment3D
+from measurement.pricing import price_quantity
 
 BOLD = Font(bold=True)
 TITLE_FONT = Font(bold=True, size=13)
@@ -55,12 +58,16 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
     ws_boq = wb.active
     ws_boq.title = "BOQ Reconciliation"
     ws_boq.cell(row=1, column=1, value=f"Project: {bundle.project_id} ({report.design_revision})").font = TITLE_FONT
-    ws_boq.cell(row=2, column=1, value=f"Contractor Submission: {bundle.submitted_boq.submission_id} — {bundle.submitted_boq.contractor_name}")
+    ws_boq.cell(
+        row=2,
+        column=1,
+        value=f"Contractor Submission: {bundle.submitted_boq.submission_id} — {bundle.submitted_boq.contractor_name}",
+    )
     _style_header(
         ws_boq,
         4,
         ["Line / Group", "Derived Qty", "Submitted Qty", "Variance", "Unit", "Verdict", "Cost Impact", "Evidence IDs", "Summary"],
-        [24, 14, 14, 14, 8, 12, 18, 28, 56],
+        [24, 14, 14, 14, 8, 12, 22, 28, 56],
     )
     row = 5
     for f in report.by_rule(RULE_BOQ_RECON):
@@ -95,15 +102,30 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
                 c.font = BOLD
         row += 1
 
-    # Sheet 2: Priced BOM (rolled up from deduplicated AssetIdentityGraph projection)
+    # Sheet 2: Priced BOM (uses shared `measurement.pricing.price_quantity` for exact unit conversion!)
     ws_bom = wb.create_sheet("Priced BOM")
     ws_bom.cell(row=1, column=1, value=f"Material Take-Off / Priced BOM — {bundle.project_id}").font = TITLE_FONT
-    ws_bom.cell(row=2, column=1, value="Quantities derived from deduplicated active design assets; unpriced items explicitly flagged.")
+    ws_bom.cell(
+        row=2,
+        column=1,
+        value="Quantities derived from deduplicated active design assets; quarantined groups flagged as partial.",
+    )
     _style_header(
         ws_bom,
         4,
-        ["Asset Type", "Specification", "Quantity", "Unit", "Unit Rate", "Currency", "Extended Amount", "Rate Source", "Effective Date"],
-        [18, 30, 14, 8, 14, 10, 18, 26, 15],
+        [
+            "Asset Type",
+            "Specification",
+            "Quantity",
+            "Unit",
+            "Canonical Unit Rate",
+            "Currency",
+            "Extended Amount",
+            "Rate Source",
+            "Effective Date",
+            "Status",
+        ],
+        [16, 30, 14, 8, 18, 10, 18, 26, 15, 18],
     )
     proj = project_quantities(bundle.graph)
     assets_by_id = bundle.graph.active_design().asset_by_id()
@@ -119,16 +141,45 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
 
     row = 5
     for (atype, spec_label, unit), qty in sorted(bom_buckets.items()):
+        has_quarantined = any(q.asset_type == atype for q in proj.quarantined)
         rate = bundle.rates.get(atype)
-        if rate is not None and rate.unit.lower() == unit.lower():
-            ext = (qty * rate.unit_rate).quantize(Decimal("0.01"))
-            vals = [atype, spec_label, float(qty), unit, float(rate.unit_rate), rate.currency, float(ext), rate.rate_source, str(rate.effective_date)]
+        priced = price_quantity(qty, unit, rate)
+        if has_quarantined:
+            vals = [
+                atype,
+                spec_label,
+                float(qty),
+                unit,
+                float(priced[0]) if priced else "Rate Required",
+                rate.currency if rate else "—",
+                "Withheld (Partial)",
+                rate.rate_source if rate else "Unpriced",
+                str(rate.effective_date) if rate else "—",
+                "PARTIAL / REVIEW",
+            ]
+        elif priced is not None and rate is not None:
+            unit_rate_c, ext = priced
+            vals = [
+                atype,
+                spec_label,
+                float(qty),
+                unit,
+                float(unit_rate_c),
+                rate.currency,
+                float(ext),
+                f"{rate.rate_source} (from {rate.unit_rate}/{rate.unit})",
+                str(rate.effective_date),
+                "PRICED",
+            ]
         else:
-            vals = [atype, spec_label, float(qty), unit, "Rate Required", "—", "—", "Unpriced", "—"]
+            vals = [atype, spec_label, float(qty), unit, "Rate Required", "—", "—", "Unpriced", "—", "UNPRICED"]
         for col, v in enumerate(vals, start=1):
             c = ws_bom.cell(row=row, column=col, value=v)
             c.border = BOX
             c.alignment = WRAP
+            if col == 10 and has_quarantined:
+                c.fill = REVIEW_FILL
+                c.font = BOLD
         row += 1
 
     # Sheet 3: All Audit Findings (Modes A, B, C, D)
@@ -137,8 +188,22 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
     _style_header(
         ws_audit,
         3,
-        ["Finding ID", "Mode", "Rule ID", "Asset ID", "Expected", "Observed", "Uncertainty (±mm)", "Unit", "Verdict", "3D Location (m)", "Evidence IDs", "Summary"],
-        [28, 10, 28, 22, 12, 12, 16, 8, 12, 22, 28, 54],
+        [
+            "Finding ID",
+            "Mode",
+            "Rule ID",
+            "Asset ID",
+            "Related Assets",
+            "Expected",
+            "Observed",
+            "Uncertainty (±mm)",
+            "Unit",
+            "Verdict",
+            "3D Location (m)",
+            "Evidence IDs",
+            "Summary",
+        ],
+        [28, 10, 28, 22, 22, 12, 12, 16, 8, 12, 22, 28, 54],
     )
     row = 4
     for f in report.findings:
@@ -148,6 +213,7 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
             f.mode.upper(),
             f.rule_id,
             f.asset_id,
+            ", ".join(f.related_asset_ids) if f.related_asset_ids else "—",
             f.expected_value,
             f.observed_value,
             f.uncertainty_mm,
@@ -162,23 +228,31 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
             c = ws_audit.cell(row=row, column=col, value=v)
             c.border = BOX
             c.alignment = WRAP
-            if col == 9:
+            if col == 10:
                 c.fill = fill
                 c.font = BOLD
         row += 1
 
-    # Sheet 4: Reviewer Decisions (strictly separate from deterministic findings)
+    # Sheet 4: Reviewer Decisions
     ws_rev = wb.create_sheet("Reviewer Decisions")
     ws_rev.cell(row=1, column=1, value="Human Reviewer Decisions (Separated from Deterministic Findings)").font = TITLE_FONT
     _style_header(
         ws_rev,
         3,
-        ["Finding ID", "Reviewer ID", "Decision", "Note", "Timestamp"],
-        [28, 18, 14, 48, 26],
+        ["Finding ID", "Design Revision", "Run ID", "Reviewer ID", "Decision", "Note", "Timestamp"],
+        [28, 16, 18, 18, 14, 48, 26],
     )
     row = 4
     for dec in report.reviewer_decisions:
-        vals = [dec.finding_id, dec.reviewer_id, dec.decision, dec.note, dec.timestamp.isoformat()]
+        vals = [
+            dec.finding_id,
+            dec.design_revision or "—",
+            dec.run_id or "—",
+            dec.reviewer_id,
+            dec.decision,
+            dec.note,
+            dec.timestamp.isoformat(),
+        ]
         for col, v in enumerate(vals, start=1):
             c = ws_rev.cell(row=row, column=col, value=v)
             c.border = BOX

@@ -8,29 +8,15 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from core_bim.contracts import AuditInputBundle, SubmittedBoqLine
 from core_bim.projection import PROJECTED_ASSET_PROPERTIES, project_quantities
+from measurement.pricing import normalize_quantity as _normalize_quantity
+from measurement.pricing import price_quantity
 
 from .models import AuditFinding, CostImpact
 
 RULE_BOQ_RECON = "MODE_B_BOQ_QUANTITY_RECON"
 RULE_SCHEDULE_DIAMETER = "MODE_B_SCHEDULE_PLAN_DIAMETER"
 RULE_REVISION_SUPERSESSION = "MODE_B_REVISION_SUPERSESSION"
-RULE_VERSION = "1.2.0"
-
-# Canonical SI unit conversion factors: unit_alias -> (canonical_unit, factor)
-_UNIT_CONVERSIONS: Dict[str, Tuple[str, Decimal]] = {
-    "m": ("m", Decimal("1")),
-    "rm": ("m", Decimal("1")),
-    "mm": ("m", Decimal("0.001")),
-    "cm": ("m", Decimal("0.01")),
-    "ft": ("m", Decimal("0.3048")),
-    "rft": ("m", Decimal("0.3048")),
-    "in": ("m", Decimal("0.0254")),
-    "nos": ("nos", Decimal("1")),
-    "no": ("nos", Decimal("1")),
-    "ea": ("nos", Decimal("1")),
-    "each": ("nos", Decimal("1")),
-    "count": ("nos", Decimal("1")),
-}
+RULE_VERSION = "1.3.0"
 
 _LENGTH_TO_MM: Dict[str, float] = {
     "mm": 1.0,
@@ -39,14 +25,6 @@ _LENGTH_TO_MM: Dict[str, float] = {
     "in": 25.4,
     "ft": 304.8,
 }
-
-
-def _normalize_quantity(qty: Decimal, raw_unit: str) -> Optional[Tuple[Decimal, str]]:
-    key = raw_unit.strip().lower()
-    if key not in _UNIT_CONVERSIONS:
-        return None
-    canonical_unit, factor = _UNIT_CONVERSIONS[key]
-    return ((qty * factor).quantize(Decimal("0.0001")), canonical_unit)
 
 
 def _diameter_to_mm(value: float, raw_unit: str) -> Optional[float]:
@@ -225,6 +203,7 @@ def run_mode_b(
 
         # Reject incompatible / unsupported units explicitly (never pass 20 ft vs 20 m!)
         if unit_errors:
+            u_related_ids = sorted({r.asset_id for r in matching_rows})
             findings.append(
                 AuditFinding(
                     finding_id=f"find-boq-{group_id}",
@@ -232,6 +211,7 @@ def run_mode_b(
                     rule_version=RULE_VERSION,
                     mode="mode_b",
                     asset_id=group_lines[0].line_id,
+                    related_asset_ids=u_related_ids,
                     design_revision=design.design_revision,
                     evidence_ids=evidence_ids,
                     expected_value=float(derived_qty),
@@ -248,6 +228,11 @@ def run_mode_b(
                 set(evidence_ids) | {eid for q in quarantined_items for eid in q.evidence_ids}
             )
             q_reasons = "; ".join(q.reason for q in quarantined_items)
+            q_related_ids = sorted(
+                {r.asset_id for r in matching_rows}
+                | {q.item_id for q in quarantined_items if q.item_id in assets_by_id}
+                | {cid for q in quarantined_items for cid in q.candidate_asset_ids if cid in assets_by_id}
+            )
             findings.append(
                 AuditFinding(
                     finding_id=f"find-boq-{group_id}",
@@ -255,6 +240,7 @@ def run_mode_b(
                     rule_version=RULE_VERSION,
                     mode="mode_b",
                     asset_id=group_lines[0].line_id,
+                    related_asset_ids=q_related_ids,
                     design_revision=design.design_revision,
                     evidence_ids=q_ev_ids,
                     expected_value=float(derived_qty),
@@ -274,15 +260,15 @@ def run_mode_b(
 
         diff = normalized_total - derived_qty
 
-        # Compute cost impact ONCE per reconciled group (only with explicit rate source + currency + date)
+        # Compute cost impact ONCE per reconciled group using shared pricing service
         cost_impact = None
         if abs(diff) > quantity_tol and asset_type in bundle.rates:
             rate = bundle.rates[asset_type]
-            rate_norm = _normalize_quantity(Decimal("1"), rate.unit)
-            if rate_norm is not None and rate_norm[1] == canonical_unit:
-                unit_rate_per_canonical = rate.unit_rate / rate_norm[0]
+            priced = price_quantity(abs(diff), canonical_unit, rate)
+            if priced is not None:
+                unit_rate_per_canonical, ext_amount = priced
                 cost_impact = CostImpact(
-                    amount=(abs(diff) * unit_rate_per_canonical).quantize(Decimal("0.01")),
+                    amount=ext_amount,
                     currency=rate.currency,
                     rate_source=rate.rate_source,
                     effective_date=rate.effective_date,
@@ -292,6 +278,8 @@ def run_mode_b(
                     ),
                 )
 
+        related_ids = sorted({r.asset_id for r in matching_rows})
+
         if abs(diff) <= quantity_tol:
             findings.append(
                 AuditFinding(
@@ -300,6 +288,7 @@ def run_mode_b(
                     rule_version=RULE_VERSION,
                     mode="mode_b",
                     asset_id=group_lines[0].line_id,
+                    related_asset_ids=related_ids,
                     design_revision=design.design_revision,
                     evidence_ids=evidence_ids,
                     expected_value=float(derived_qty),
@@ -321,6 +310,7 @@ def run_mode_b(
                     rule_version=RULE_VERSION,
                     mode="mode_b",
                     asset_id=group_lines[0].line_id,
+                    related_asset_ids=related_ids,
                     design_revision=design.design_revision,
                     evidence_ids=evidence_ids,
                     expected_value=float(derived_qty),

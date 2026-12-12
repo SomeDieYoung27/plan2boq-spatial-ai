@@ -1,8 +1,12 @@
 import { useState } from "react";
-import type { AuditFinding, AuditReport, ReviewerDecision } from "../types/spatial";
+import type {
+  AuditFinding,
+  AuditRunPayload,
+  ReviewerDecision,
+} from "../types/spatial";
 
 interface Props {
-  report: AuditReport | null;
+  payload: AuditRunPayload | null;
   allowedOffsetMm: number;
   onChangeTolerance: (val: number) => void;
   selectedFindingId: string | null;
@@ -53,7 +57,7 @@ function UncertaintyBar({
 }
 
 export function AuditPanel({
-  report,
+  payload,
   allowedOffsetMm,
   onChangeTolerance,
   selectedFindingId,
@@ -62,15 +66,18 @@ export function AuditPanel({
 }: Props) {
   const [modeFilter, setModeFilter] = useState<string>("all");
 
-  if (!report) {
+  if (!payload) {
     return (
       <aside className="sidebar">
         <div className="sidebar-section" style={{ color: "#8A94A6", fontSize: 13 }}>
-          Load the Mechanical Room Demo or upload an IFC4 file to inspect deterministic verification findings.
+          Load the Mechanical Room Demo or upload an IFC4 audit package to inspect deterministic verification findings.
         </div>
       </aside>
     );
   }
+
+  const report = payload.audit_report;
+  const uncheckedAssets = payload.scene.assets.filter((a) => a.verdict === "unchecked").length;
 
   const counts = {
     fail: report.findings.filter((f) => f.disposition === "fail").length,
@@ -90,34 +97,42 @@ export function AuditPanel({
   return (
     <aside className="sidebar">
       <div className="sidebar-section">
-        <div className="summary-grid">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
           <div className="stat-card">
             <div className="stat-label">Fail</div>
-            <div className="stat-val mono" style={{ color: "#EF4444" }}>
+            <div className="stat-val mono" style={{ color: "#EF4444", fontSize: 17 }}>
               {counts.fail}
             </div>
           </div>
           <div className="stat-card">
             <div className="stat-label">Review</div>
-            <div className="stat-val mono" style={{ color: "#F59E0B" }}>
+            <div className="stat-val mono" style={{ color: "#F59E0B", fontSize: 17 }}>
               {counts.review}
             </div>
           </div>
           <div className="stat-card">
             <div className="stat-label">Pass</div>
-            <div className="stat-val mono" style={{ color: "#10B981" }}>
+            <div className="stat-val mono" style={{ color: "#10B981", fontSize: 17 }}>
               {counts.pass}
+            </div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">Unchecked</div>
+            <div className="stat-val mono" style={{ color: "#94A3B8", fontSize: 17 }}>
+              {uncheckedAssets}
             </div>
           </div>
         </div>
 
-        <div style={{ marginTop: 12 }}>
+        <div style={{ marginTop: 10 }}>
           <div
             className="mono"
             style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#8A94A6" }}
           >
             <span>Allowed Pipe Lateral Tolerance</span>
-            <strong style={{ color: "#F3F5F8" }}>{allowedOffsetMm} mm</strong>
+            <strong style={{ color: payload.has_observations ? "#F3F5F8" : "#64748B" }}>
+              {payload.has_observations ? `${allowedOffsetMm} mm` : "No Scan Attached"}
+            </strong>
           </div>
           <input
             type="range"
@@ -125,10 +140,33 @@ export function AuditPanel({
             max={30}
             step={1}
             value={allowedOffsetMm}
+            disabled={!payload.has_observations}
             onChange={(e) => onChangeTolerance(Number(e.target.value))}
-            style={{ width: "100%", marginTop: 4 }}
+            style={{ width: "100%", marginTop: 4, opacity: payload.has_observations ? 1 : 0.4 }}
           />
         </div>
+
+        {payload.ingest_report &&
+          (payload.ingest_report.skipped_elements.length > 0 ||
+            payload.ingest_report.validation_errors.length > 0) && (
+            <div
+              className="mono"
+              style={{
+                marginTop: 8,
+                padding: "6px 8px",
+                fontSize: 10,
+                background: "rgba(245, 158, 11, 0.12)",
+                border: "1px solid rgba(245, 158, 11, 0.35)",
+                borderRadius: 6,
+                color: "#FCD34D",
+              }}
+            >
+              IFC Ingest ({payload.ingest_report.source_file}): {payload.ingest_report.ingested_assets}/
+              {payload.ingest_report.total_ifc_elements} ingested ·{" "}
+              {payload.ingest_report.skipped_elements.length} skipped ·{" "}
+              {payload.ingest_report.validation_errors.length} schema issue(s)
+            </div>
+          )}
 
         <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
           {[
@@ -149,6 +187,12 @@ export function AuditPanel({
       </div>
 
       <div className="findings-list">
+        {visibleFindings.length === 0 && (
+          <div style={{ fontSize: 12, color: "#8A94A6", padding: 8 }}>
+            No findings in this filter. Assets without applicable rules remain marked{" "}
+            <strong style={{ color: "#CBD5E1" }}>Unchecked</strong>.
+          </div>
+        )}
         {visibleFindings.map((f) => {
           const isSelected = f.finding_id === selectedFindingId;
           const decision = decisionsByFinding.get(f.finding_id);
@@ -165,7 +209,9 @@ export function AuditPanel({
                 <span className={`badge badge-${f.disposition}`}>{f.disposition}</span>
               </div>
               <div className="mono" style={{ fontSize: 11, color: "#94A3B8", marginTop: 4 }}>
-                Asset: {f.asset_id} · {f.mode.toUpperCase()}
+                Asset: {f.asset_id}
+                {f.related_asset_ids.length > 0 ? ` (+${f.related_asset_ids.join(", ")})` : ""} ·{" "}
+                {f.mode.toUpperCase()}
               </div>
               <div style={{ fontSize: 12, lineHeight: 1.45, marginTop: 6, color: "#E2E8F0" }}>
                 {f.summary}
@@ -207,7 +253,8 @@ export function AuditPanel({
 
               {decision ? (
                 <div className="mono" style={{ fontSize: 10, color: "#10B981", marginTop: 8 }}>
-                  Reviewer decision: {decision.decision.toUpperCase()} by {decision.reviewer_id}
+                  Reviewer decision: {decision.decision.toUpperCase()} by {decision.reviewer_id} (
+                  {decision.design_revision ?? report.design_revision})
                 </div>
               ) : (
                 <div className="decision-row" onClick={(e) => e.stopPropagation()}>

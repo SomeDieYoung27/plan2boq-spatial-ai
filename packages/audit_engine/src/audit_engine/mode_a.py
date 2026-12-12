@@ -1,8 +1,10 @@
 """Audit Mode A: Deterministic 3D Hard-Clash, Working Clearance Zone & MEP Separation checks.
 
-Operates strictly in the project root/world coordinate frame (composing local frames via FrameRegistry)
-with zero LLM guessing. Excludes intentionally connected ports (`LogicalConnection`) and
-parent-child containment (`contained_in_asset_id`) from hard-clash false alarms.
+Phase 1.1 upgrades:
+- Two-stage collision pipeline: Broad-phase world AABB filter -> Narrow-phase exact flat-ended
+  cylinder separating-axis test (prevents false clashes between coaxial pipes with end gaps!).
+- Links BOTH conflicting asset IDs via `related_asset_ids` so neither counterpart stays unflagged.
+- Versioned `ModeARulePack` configuration (explicitly marking default thresholds as illustrative).
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import math
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict
 
 from core_bim.graph import AssetIdentityGraph, DesignAsset
 from geometry.primitives import AABB3D, BoxSolid3D, CylinderSegment3D, Geometry3D, Point3D
@@ -19,11 +22,23 @@ from .models import AuditFinding
 RULE_HARD_CLASH = "MODE_A_HARD_CLASH"
 RULE_CLEARANCE_ZONE = "MODE_A_CLEARANCE_ZONE"
 RULE_MEP_SEPARATION = "MODE_A_MEP_SEPARATION"
-RULE_VERSION = "1.0.0"
+RULE_VERSION = "1.1.0"
 
 _NON_SOLID_TYPES = frozenset({"room", "clearance_zone", "penetration"})
 _ELECTRICAL_TYPES = frozenset({"switchgear", "cable_tray"})
 _WATER_TYPES = frozenset({"pipe_run"})
+
+
+class ModeARulePack(BaseModel):
+    """Versioned project rule pack for Mode A spatial compliance checks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rule_pack_id: str = "DC-MEP-ILLUSTRATIVE-V1"
+    jurisdiction: str = "Illustrative (verify against project NEC/IEC/IS spec)"
+    min_penetration_mm: float = 5.0
+    min_elec_water_separation_mm: float = 300.0
+    illustrative_only: bool = True
 
 
 def _world_geometry(asset: DesignAsset, graph: AssetIdentityGraph) -> Geometry3D:
@@ -36,7 +51,6 @@ def _world_geometry(asset: DesignAsset, graph: AssetIdentityGraph) -> Geometry3D
             radius_m=geom.radius_m,
         )
     if isinstance(geom, BoxSolid3D):
-        # Transform all 8 corners into world frame and preserve yaw if pure Z-rotation
         hx, hy, hz = 0.5 * geom.size_x, 0.5 * geom.size_y, 0.5 * geom.size_z
         c, s = math.cos(geom.yaw_rad), math.sin(geom.yaw_rad)
         corners = []
@@ -47,12 +61,9 @@ def _world_geometry(asset: DesignAsset, graph: AssetIdentityGraph) -> Geometry3D
                     ly = geom.center.y + s * dx + c * dy
                     lz = geom.center.z + dz
                     corners.append(tf.apply_point(Point3D(x=lx, y=ly, z=lz)))
-        xs = [p.x for p in corners]
-        ys = [p.y for p in corners]
-        zs = [p.z for p in corners]
         return AABB3D(
-            min_pt=Point3D(x=min(xs), y=min(ys), z=min(zs)),
-            max_pt=Point3D(x=max(xs), y=max(ys), z=max(zs)),
+            min_pt=Point3D(x=min(p.x for p in corners), y=min(p.y for p in corners), z=min(p.z for p in corners)),
+            max_pt=Point3D(x=max(p.x for p in corners), y=max(p.y for p in corners), z=max(p.z for p in corners)),
         )
     if isinstance(geom, AABB3D):
         corners = [
@@ -77,7 +88,6 @@ def _to_aabb(geom: Geometry3D) -> AABB3D:
 
 
 def _aabb_overlap(a: AABB3D, b: AABB3D) -> Tuple[float, Optional[Point3D]]:
-    """Return (min_axis_penetration_mm, overlap_center) if AABBs overlap, else (0.0, None)."""
     ox = min(a.max_pt.x, b.max_pt.x) - max(a.min_pt.x, b.min_pt.x)
     oy = min(a.max_pt.y, b.max_pt.y) - max(a.min_pt.y, b.min_pt.y)
     oz = min(a.max_pt.z, b.max_pt.z) - max(a.min_pt.z, b.min_pt.z)
@@ -101,7 +111,6 @@ def _aabb_surface_distance_mm(a: AABB3D, b: AABB3D) -> float:
 def _segment_to_segment_distance_m(
     p1: np.ndarray, q1: np.ndarray, p2: np.ndarray, q2: np.ndarray
 ) -> Tuple[float, np.ndarray]:
-    """Exact closest distance between two finite 3D line segments + midpoint of closest pair."""
     d1 = q1 - p1
     d2 = q2 - p2
     r = p1 - p2
@@ -135,12 +144,61 @@ def _segment_to_segment_distance_m(
     return float(np.linalg.norm(c1 - c2)), 0.5 * (c1 + c2)
 
 
+def _flat_cylinder_intersection_mm(
+    ga: CylinderSegment3D,
+    gb: CylinderSegment3D,
+) -> Tuple[float, Optional[Point3D]]:
+    """Narrow-phase exact flat-ended finite cylinder clash check (separating-axis + radial test).
+    Coaxial pipes separated by an axial end gap return 0.0 (never rounded-cap false positives!).
+    """
+    a0 = np.array(ga.start.as_tuple(), dtype=np.float64)
+    a1 = np.array(ga.end.as_tuple(), dtype=np.float64)
+    b0 = np.array(gb.start.as_tuple(), dtype=np.float64)
+    b1 = np.array(gb.end.as_tuple(), dtype=np.float64)
+    ua = np.array([ga.axis_unit().x, ga.axis_unit().y, ga.axis_unit().z], dtype=np.float64)
+    ub = np.array([gb.axis_unit().x, gb.axis_unit().y, gb.axis_unit().z], dtype=np.float64)
+
+    sin_theta = math.sqrt(max(0.0, 1.0 - min(1.0, float(np.dot(ua, ub)) ** 2)))
+
+    # Separating axis test along A's flat end normal (ua)
+    pb0, pb1 = float(np.dot(b0 - a0, ua)), float(np.dot(b1 - a0, ua))
+    ext_b_on_a = gb.radius_m * sin_theta
+    axial_overlap_a = min(ga.length_m, max(pb0, pb1) + ext_b_on_a) - max(0.0, min(pb0, pb1) - ext_b_on_a)
+    if axial_overlap_a <= 0.0:
+        return 0.0, None
+
+    # Separating axis test along B's flat end normal (ub)
+    pa0, pa1 = float(np.dot(a0 - b0, ub)), float(np.dot(a1 - b0, ub))
+    ext_a_on_b = ga.radius_m * sin_theta
+    axial_overlap_b = min(gb.length_m, max(pa0, pa1) + ext_a_on_b) - max(0.0, min(pa0, pa1) - ext_a_on_b)
+    if axial_overlap_b <= 0.0:
+        return 0.0, None
+
+    # Radial overlap test between finite cylinder centerlines
+    dist_m, mid = _segment_to_segment_distance_m(a0, a1, b0, b1)
+    radial_overlap = (ga.radius_m + gb.radius_m) - dist_m
+    if radial_overlap <= 0.0:
+        return 0.0, None
+
+    pen_m = min(axial_overlap_a, axial_overlap_b, radial_overlap)
+    return pen_m * 1000.0, Point3D(x=float(mid[0]), y=float(mid[1]), z=float(mid[2]))
+
+
 def run_mode_a(
     graph: AssetIdentityGraph,
-    min_penetration_mm: float = 5.0,
-    min_elec_water_separation_mm: float = 300.0,
+    min_penetration_mm: Optional[float] = None,
+    min_elec_water_separation_mm: Optional[float] = None,
+    rule_pack: Optional[ModeARulePack] = None,
 ) -> List[AuditFinding]:
     """Run deterministic Mode A 3D clash, working-clearance, and MEP separation rules."""
+    pack = rule_pack or ModeARulePack()
+    pen_tol = pack.min_penetration_mm if min_penetration_mm is None else min_penetration_mm
+    sep_tol = (
+        pack.min_elec_water_separation_mm
+        if min_elec_water_separation_mm is None
+        else min_elec_water_separation_mm
+    )
+
     design = graph.active_design()
     findings: List[AuditFinding] = []
 
@@ -152,7 +210,7 @@ def run_mode_a(
     world_geoms: Dict[str, Geometry3D] = {a.asset_id: _world_geometry(a, graph) for a in design.assets}
     world_aabbs: Dict[str, AABB3D] = {aid: _to_aabb(g) for aid, g in world_geoms.items()}
 
-    # 1. Explicit working clearance zones (e.g., switchgear/transformer front maintenance setback)
+    # 1. Explicit working clearance zones
     clearance_assets = [a for a in design.assets if a.asset_type == "clearance_zone"]
     solid_assets = [a for a in design.assets if a.asset_type not in _NON_SOLID_TYPES]
 
@@ -165,7 +223,7 @@ def run_mode_a(
             if other.asset_type == "slab":
                 continue
             pen_mm, loc = _aabb_overlap(cz_aabb, world_aabbs[other.asset_id])
-            if pen_mm > min_penetration_mm and loc is not None:
+            if pen_mm > pen_tol and loc is not None:
                 o_evs = sorted(
                     {c.evidence_id for c in other.claims if graph.evidence_store.is_active(c.evidence_id)}
                 )
@@ -176,6 +234,7 @@ def run_mode_a(
                         rule_version=RULE_VERSION,
                         mode="mode_a",
                         asset_id=other.asset_id,
+                        related_asset_ids=[cz.asset_id],
                         design_revision=design.design_revision,
                         evidence_ids=sorted(set(cz_evs) | set(o_evs)),
                         expected_value=0.0,
@@ -184,13 +243,13 @@ def run_mode_a(
                         location=loc,
                         disposition="fail",
                         summary=(
-                            f"Working clearance violation: {other.tag} ({other.asset_type}) intrudes "
-                            f"{pen_mm:.1f} mm into {cz.tag} ({cz.asset_id})."
+                            f"Working clearance violation ({pack.rule_pack_id}): {other.tag} ({other.asset_type}) "
+                            f"intrudes {pen_mm:.1f} mm into {cz.tag} ({cz.asset_id})."
                         ),
                     )
                 )
 
-    # 2. Pairwise 3D hard-clash & electrical-vs-water MEP separation checks
+    # 2. Broad-phase AABB -> Narrow-phase exact primitive clash & electrical/water separation
     for i in range(len(solid_assets)):
         a = solid_assets[i]
         ga = world_geoms[a.asset_id]
@@ -198,7 +257,6 @@ def run_mode_a(
         a_evs = {c.evidence_id for c in a.claims if graph.evidence_store.is_active(c.evidence_id)}
         for j in range(i + 1, len(solid_assets)):
             b = solid_assets[j]
-            # Skip physically contained parent/child or logically connected ports
             if a.contained_in_asset_id == b.asset_id or b.contained_in_asset_id == a.asset_id:
                 continue
             pair = tuple(sorted((a.asset_id, b.asset_id)))
@@ -210,20 +268,26 @@ def run_mode_a(
             b_evs = {c.evidence_id for c in b.claims if graph.evidence_store.is_active(c.evidence_id)}
             shared_evs = sorted(a_evs | b_evs)
 
-            # Exact cylinder-cylinder test for two pipes
-            if isinstance(ga, CylinderSegment3D) and isinstance(gb, CylinderSegment3D):
-                dist_m, mid = _segment_to_segment_distance_m(
-                    np.array(ga.start.as_tuple()),
-                    np.array(ga.end.as_tuple()),
-                    np.array(gb.start.as_tuple()),
-                    np.array(gb.end.as_tuple()),
-                )
-                pen_mm = ((ga.radius_m + gb.radius_m) - dist_m) * 1000.0
-                loc = Point3D(x=float(mid[0]), y=float(mid[1]), z=float(mid[2])) if pen_mm > 0 else None
-            else:
-                pen_mm, loc = _aabb_overlap(ba, bb)
+            # Broad-phase AABB filter
+            aabb_pen_mm, aabb_loc = _aabb_overlap(ba, bb)
+            pen_mm: float = 0.0
+            loc: Optional[Point3D] = None
+            disposition = "fail"
 
-            if pen_mm > min_penetration_mm and loc is not None:
+            if aabb_pen_mm > 0.0:
+                if isinstance(ga, CylinderSegment3D) and isinstance(gb, CylinderSegment3D):
+                    pen_mm, loc = _flat_cylinder_intersection_mm(ga, gb)
+                else:
+                    pen_mm, loc = aabb_pen_mm, aabb_loc
+                    # If either element was only reconstructed as a coarse bounding_envelope,
+                    # route box overlap to manual review instead of declaring a hard clash
+                    if (
+                        a.metadata.get("geometry_quality") == "bounding_envelope"
+                        or b.metadata.get("geometry_quality") == "bounding_envelope"
+                    ):
+                        disposition = "review"
+
+            if pen_mm > pen_tol and loc is not None:
                 findings.append(
                     AuditFinding(
                         finding_id=f"find-clash-{pair[0]}-{pair[1]}",
@@ -231,13 +295,14 @@ def run_mode_a(
                         rule_version=RULE_VERSION,
                         mode="mode_a",
                         asset_id=pair[0],
+                        related_asset_ids=[pair[1]],
                         design_revision=design.design_revision,
                         evidence_ids=shared_evs,
                         expected_value=0.0,
                         observed_value=round(pen_mm, 2),
                         unit="mm",
                         location=loc,
-                        disposition="fail",
+                        disposition=disposition,  # type: ignore[arg-type]
                         summary=(
                             f"3D hard clash ({pen_mm:.1f} mm penetration) between "
                             f"{a.tag} ({a.asset_type}) and {b.tag} ({b.asset_type})."
@@ -246,14 +311,14 @@ def run_mode_a(
                 )
                 continue
 
-            # 3. Electrical-vs-water separation check (Data Center / Substation safety rule)
+            # 3. Electrical-vs-water separation check (illustrative pack rule)
             is_elec_water = (
                 (a.asset_type in _ELECTRICAL_TYPES and b.asset_type in _WATER_TYPES)
                 or (b.asset_type in _ELECTRICAL_TYPES and a.asset_type in _WATER_TYPES)
             )
             if is_elec_water:
                 sep_mm = _aabb_surface_distance_mm(ba, bb)
-                if sep_mm < min_elec_water_separation_mm:
+                if sep_mm < sep_tol:
                     ca, cb = ba.center(), bb.center()
                     mid_pt = Point3D(
                         x=0.5 * (ca.x + cb.x),
@@ -267,17 +332,18 @@ def run_mode_a(
                             rule_version=RULE_VERSION,
                             mode="mode_a",
                             asset_id=pair[0],
+                            related_asset_ids=[pair[1]],
                             design_revision=design.design_revision,
                             evidence_ids=shared_evs,
-                            expected_value=min_elec_water_separation_mm,
+                            expected_value=sep_tol,
                             observed_value=round(sep_mm, 2),
                             unit="mm",
                             location=mid_pt,
                             disposition="fail",
                             summary=(
-                                f"Electrical/water separation violation: {a.tag} ({a.asset_type}) and "
-                                f"{b.tag} ({b.asset_type}) are {sep_mm:.1f} mm apart "
-                                f"(minimum {min_elec_water_separation_mm:.0f} mm required)."
+                                f"Electrical/water separation violation ({pack.rule_pack_id}): "
+                                f"{a.tag} ({a.asset_type}) and {b.tag} ({b.asset_type}) are "
+                                f"{sep_mm:.1f} mm apart (minimum {sep_tol:.0f} mm required)."
                             ),
                         )
                     )

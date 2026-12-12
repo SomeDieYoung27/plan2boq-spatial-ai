@@ -34,6 +34,8 @@ class ReviewerDecision(BaseModel):
     reviewer_id: str = Field(min_length=1)
     decision: Literal["accepted", "overridden", "dismissed"]
     note: str = ""
+    design_revision: Optional[str] = None
+    run_id: Optional[str] = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -47,6 +49,7 @@ class AuditFinding(BaseModel):
     rule_version: str = Field(min_length=1)
     mode: AuditMode
     asset_id: str = Field(min_length=1)
+    related_asset_ids: List[str] = Field(default_factory=list)
     design_revision: str = Field(min_length=1)
     evidence_ids: List[str] = Field(default_factory=list)
     expected_value: Optional[float] = None
@@ -64,7 +67,7 @@ class AuditReport(BaseModel):
 
     project_id: str
     design_revision: str
-    engine_version: str = "0.1.1"
+    engine_version: str = "0.1.2"
     findings: List[AuditFinding] = Field(default_factory=list)
     reviewer_decisions: List[ReviewerDecision] = Field(default_factory=list)
 
@@ -73,6 +76,13 @@ class AuditReport(BaseModel):
 
     def by_asset(self, asset_id: str) -> List[AuditFinding]:
         return [f for f in self.findings if f.asset_id == asset_id]
+
+    def affecting_asset(self, asset_id: str) -> List[AuditFinding]:
+        return [
+            f
+            for f in self.findings
+            if f.asset_id == asset_id or asset_id in f.related_asset_ids
+        ]
 
     def counts(self) -> dict[str, int]:
         return {

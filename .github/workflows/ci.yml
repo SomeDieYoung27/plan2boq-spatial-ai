@@ -15,8 +15,8 @@ jobs:
           python-version: "3.12"
       - name: Sync locked workspace dependencies
         run: uv sync --frozen --dev
-      - name: Run full pytest suite + all Phase 0 & 0.1 review regressions
-        run: uv run pytest -v tests docs/reviews/phase-0
+      - name: Run full pytest suite + all Phase 0, 0.1 & Phase 1 review regressions
+        run: uv run pytest -v tests docs/reviews/phase-0 docs/reviews/phase-1
       - name: Verify Phase 0.1 CLI exit gate (strict manifest & IFC4 check)
         run: uv run python -m audit_engine.cli --out outputs/ci_sample --seed 42
 
@@ -30,7 +30,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Install and build Spatial Evidence Viewer
+      - name: Install, test, and build Spatial Evidence Viewer
         run: |
           npm install
+          npm test
           npm run build
