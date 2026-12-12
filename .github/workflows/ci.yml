@@ -1,0 +1,23 @@
+name: Phase 0 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Phase 0 dependencies
+        run: pip install pydantic numpy pytest ifcopenshell ezdxf
+      - name: Run full pytest suite
+        run: pytest -v
+      - name: Verify Phase 0 CLI exit gate
+        env:
+          PYTHONPATH: packages/core_bim/src:packages/geometry/src:packages/measurement/src:packages/synthetic_gen/src:packages/audit_engine/src
+        run: python -m audit_engine.cli --out outputs/ci_sample --seed 42
