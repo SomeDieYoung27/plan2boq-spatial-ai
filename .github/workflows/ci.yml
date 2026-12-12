@@ -10,14 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Install workspace packages & Phase 0 dependencies
-        run: |
-          pip install hatchling editables pydantic numpy pytest ifcopenshell ezdxf
-          pip install --no-build-isolation --no-deps -e packages/geometry -e packages/core_bim -e packages/measurement -e packages/synthetic_gen -e packages/audit_engine -e packages/vision_2d
+      - name: Sync locked workspace dependencies
+        run: uv sync --frozen --dev
       - name: Run full pytest suite + Phase 0 review regressions
-        run: pytest -v tests docs/reviews/phase-0/test_phase0_review.py
-      - name: Verify Phase 0.1 CLI exit gate (zero manual PYTHONPATH, strict manifest & IFC4 check)
-        run: python -m audit_engine.cli --out outputs/ci_sample --seed 42
+        run: uv run pytest -v tests docs/reviews/phase-0/test_phase0_review.py
+      - name: Verify Phase 0.1 CLI exit gate (strict manifest & IFC4 check)
+        run: uv run python -m audit_engine.cli --out outputs/ci_sample --seed 42

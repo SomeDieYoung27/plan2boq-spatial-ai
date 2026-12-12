@@ -1,9 +1,10 @@
-"""Audit Mode B: Grouped BOQ reconciliation, unit normalization, quarantine propagation & schedule checks."""
+"""Audit Mode B: Allocation-aware BOQ reconciliation, canonical unit normalization,
+quarantine propagation & schedule-vs-plan diameter checks."""
 from __future__ import annotations
 
 from collections import OrderedDict
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from core_bim.contracts import AuditInputBundle, SubmittedBoqLine
 from core_bim.projection import PROJECTED_ASSET_PROPERTIES, project_quantities
@@ -13,9 +14,9 @@ from .models import AuditFinding, CostImpact
 RULE_BOQ_RECON = "MODE_B_BOQ_QUANTITY_RECON"
 RULE_SCHEDULE_DIAMETER = "MODE_B_SCHEDULE_PLAN_DIAMETER"
 RULE_REVISION_SUPERSESSION = "MODE_B_REVISION_SUPERSESSION"
-RULE_VERSION = "1.1.0"
+RULE_VERSION = "1.2.0"
 
-# Canonical SI unit conversion factors (family -> {unit_alias: factor_to_canonical})
+# Canonical SI unit conversion factors: unit_alias -> (canonical_unit, factor)
 _UNIT_CONVERSIONS: Dict[str, Tuple[str, Decimal]] = {
     "m": ("m", Decimal("1")),
     "rm": ("m", Decimal("1")),
@@ -31,6 +32,14 @@ _UNIT_CONVERSIONS: Dict[str, Tuple[str, Decimal]] = {
     "count": ("nos", Decimal("1")),
 }
 
+_LENGTH_TO_MM: Dict[str, float] = {
+    "mm": 1.0,
+    "cm": 10.0,
+    "m": 1000.0,
+    "in": 25.4,
+    "ft": 304.8,
+}
+
 
 def _normalize_quantity(qty: Decimal, raw_unit: str) -> Optional[Tuple[Decimal, str]]:
     key = raw_unit.strip().lower()
@@ -40,25 +49,44 @@ def _normalize_quantity(qty: Decimal, raw_unit: str) -> Optional[Tuple[Decimal, 
     return ((qty * factor).quantize(Decimal("0.0001")), canonical_unit)
 
 
+def _diameter_to_mm(value: float, raw_unit: str) -> Optional[float]:
+    key = raw_unit.strip().lower()
+    if key not in _LENGTH_TO_MM:
+        return None
+    return float(value) * _LENGTH_TO_MM[key]
+
+
 def run_mode_b(
     bundle: AuditInputBundle,
     quantity_tol: Decimal = Decimal("0.01"),
 ) -> List[AuditFinding]:
-    """Deterministic Mode B cross-sheet & grouped BOQ reconciliation (zero LLM guessing)."""
+    """Deterministic Mode B cross-sheet & allocation-aware BOQ reconciliation."""
     graph = bundle.graph
     design = graph.active_design()
+    assets_by_id = design.asset_by_id()
     proj = project_quantities(graph)
     findings: List[AuditFinding] = []
 
-    # 1. Group compatible contractor BOQ lines before comparing against deduplicated design quantities
+    # 1. Group compatible contractor BOQ lines by (asset_type, system, spec, scope)
     groups: "OrderedDict[Tuple[str, str, str, str], List[SubmittedBoqLine]]" = OrderedDict()
     for line in bundle.submitted_boq.lines:
         gkey = (line.asset_type, line.system, line.spec, line.scope)
         groups.setdefault(gkey, []).append(line)
 
+    # Pre-scan allocations per asset_type to detect cross-group double-allocation & competing unallocated scopes
+    groups_by_type: Dict[str, List[Tuple[Tuple[str, str, str, str], List[SubmittedBoqLine]]]] = {}
+    alloc_owners: Dict[str, List[str]] = {}
+    for gkey, glines in groups.items():
+        asset_type = gkey[0]
+        groups_by_type.setdefault(asset_type, []).append((gkey, glines))
+        g_id = glines[0].line_id
+        for aid in sorted({a for ln in glines for a in ln.allocated_asset_ids}):
+            alloc_owners.setdefault(aid, []).append(g_id)
+
     for (asset_type, system, spec, scope), group_lines in groups.items():
         group_id = group_lines[0].line_id if len(group_lines) == 1 else f"group-{group_lines[0].line_id}"
         line_ids = [ln.line_id for ln in group_lines]
+        group_alloc_ids: Set[str] = {a for ln in group_lines for a in ln.allocated_asset_ids}
 
         # Do not compare unprojected categories (e.g., slab) against a silent default of 0
         if asset_type not in PROJECTED_ASSET_PROPERTIES:
@@ -100,15 +128,100 @@ def run_mode_b(
                 else:
                     normalized_total += norm_qty
 
-        matching_rows = [
-            r for r in proj.rows if r.asset_type == asset_type and r.property_name == prop_name
-        ]
-        derived_qty = proj.total_by_property(asset_type, prop_name)
+        # Resolve allocated vs. unallocated asset scope
+        if group_alloc_ids:
+            unknown_ids = sorted(aid for aid in group_alloc_ids if aid not in assets_by_id)
+            if unknown_ids:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-boq-{group_id}",
+                        rule_id=RULE_BOQ_RECON,
+                        rule_version=RULE_VERSION,
+                        mode="mode_b",
+                        asset_id=group_lines[0].line_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=[],
+                        observed_value=float(normalized_total),
+                        unit=canonical_unit,
+                        disposition="review",
+                        summary=(
+                            f"BOQ group ({', '.join(line_ids)}) references unknown allocated_asset_ids "
+                            f"{unknown_ids}; route to manual QS review."
+                        ),
+                    )
+                )
+                continue
+
+            double_allocated = sorted(aid for aid in group_alloc_ids if len(alloc_owners.get(aid, [])) > 1)
+            if double_allocated:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-boq-{group_id}",
+                        rule_id=RULE_BOQ_RECON,
+                        rule_version=RULE_VERSION,
+                        mode="mode_b",
+                        asset_id=group_lines[0].line_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=[],
+                        observed_value=float(normalized_total),
+                        unit=canonical_unit,
+                        disposition="fail",
+                        summary=(
+                            f"Double allocation detected for asset(s) {double_allocated} across multiple "
+                            f"BOQ scopes ({', '.join(line_ids)})."
+                        ),
+                    )
+                )
+                continue
+
+            matching_rows = [
+                r
+                for r in proj.rows
+                if r.asset_id in group_alloc_ids
+                and r.asset_type == asset_type
+                and r.property_name == prop_name
+            ]
+            quarantined_items = [
+                q
+                for q in proj.quarantined_for(asset_type, prop_name)
+                if q.item_id in group_alloc_ids or any(cid in group_alloc_ids for cid in q.candidate_asset_ids)
+            ]
+        else:
+            # Unallocated group: if multiple competing scopes exist for the same asset_type,
+            # NEVER compare each scope against the entire design total (prevents double-billing!)
+            peer_groups = groups_by_type.get(asset_type, [])
+            if len(peer_groups) > 1:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-boq-{group_id}",
+                        rule_id=RULE_BOQ_RECON,
+                        rule_version=RULE_VERSION,
+                        mode="mode_b",
+                        asset_id=group_lines[0].line_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=[],
+                        observed_value=float(normalized_total),
+                        unit=canonical_unit,
+                        disposition="review",
+                        summary=(
+                            f"Unallocated BOQ scope ({system}/{spec}/{scope}; lines {', '.join(line_ids)}) "
+                            f"competes with {len(peer_groups) - 1} other {asset_type} group(s); provide "
+                            "explicit allocated_asset_ids before reconciling against shared design pool."
+                        ),
+                    )
+                )
+                continue
+
+            matching_rows = [
+                r for r in proj.rows if r.asset_type == asset_type and r.property_name == prop_name
+            ]
+            quarantined_items = proj.quarantined_for(asset_type, prop_name)
+
+        derived_qty = sum((r.quantity for r in matching_rows), Decimal("0"))
         evidence_ids = sorted({eid for r in matching_rows for eid in r.active_evidence_ids})
         superseded_ids = sorted(
             {eid for r in matching_rows for eid in r.excluded_superseded_evidence_ids}
         )
-        quarantined_items = proj.quarantined_for(asset_type, prop_name)
 
         # Reject incompatible / unsupported units explicitly (never pass 20 ft vs 20 m!)
         if unit_errors:
@@ -245,7 +358,7 @@ def run_mode_b(
                 )
             )
 
-    # 2. Schedule vs. active plan diameter conflicts — explicit role assignment (plan=expected, schedule=observed)
+    # 2. Schedule vs. active plan diameter conflicts — normalize ALL claims to millimetres first!
     for asset in design.assets:
         active_dia = [
             c
@@ -254,33 +367,60 @@ def run_mode_b(
         ]
         if len(active_dia) < 2:
             continue
-        vals = [float(c.value) for c in active_dia]
-        if max(vals) - min(vals) > 1e-6:
-            ev_ids = sorted({c.evidence_id for c in active_dia})
+
+        normalized_claims: List[Tuple[object, float]] = []
+        unsupported_units: List[str] = []
+        for c in active_dia:
+            mm_val = _diameter_to_mm(float(c.value), c.unit)
+            if mm_val is None:
+                unsupported_units.append(f"{c.claim_id}({c.unit!r})")
+            else:
+                normalized_claims.append((c, mm_val))
+
+        if unsupported_units:
+            findings.append(
+                AuditFinding(
+                    finding_id=f"find-dia-unit-{asset.asset_id}",
+                    rule_id=RULE_SCHEDULE_DIAMETER,
+                    rule_version=RULE_VERSION,
+                    mode="mode_b",
+                    asset_id=asset.asset_id,
+                    design_revision=design.design_revision,
+                    evidence_ids=sorted({c.evidence_id for c in active_dia}),
+                    unit="mm",
+                    disposition="review",
+                    summary=f"Unsupported diameter unit on {asset.tag}: {', '.join(unsupported_units)}",
+                )
+            )
+            continue
+
+        mm_vals = [v for _, v in normalized_claims]
+        if max(mm_vals) - min(mm_vals) > 1e-3:
+            ev_ids = sorted({c.evidence_id for c, _ in normalized_claims})
             plan_claims = [
-                c
-                for c in active_dia
+                (c, v)
+                for c, v in normalized_claims
                 if graph.evidence_store.get(c.evidence_id).source_type in ("pdf", "dxf", "dwg", "ifc")
                 or c.origin == "measured"
             ]
             sched_claims = [
-                c
-                for c in active_dia
+                (c, v)
+                for c, v in normalized_claims
                 if graph.evidence_store.get(c.evidence_id).source_type == "schedule"
                 or c.origin == "schedule"
             ]
             if plan_claims and sched_claims:
-                expected_val = float(plan_claims[0].value)
-                observed_val = float(sched_claims[0].value)
+                expected_val = round(plan_claims[0][1], 4)
+                observed_val = round(sched_claims[0][1], 4)
             else:
-                ordered = sorted(active_dia, key=lambda c: c.evidence_id)
-                expected_val = float(ordered[0].value)
-                observed_val = float(ordered[-1].value)
+                ordered = sorted(normalized_claims, key=lambda pair: pair[0].evidence_id)
+                expected_val = round(ordered[0][1], 4)
+                observed_val = round(ordered[-1][1], 4)
 
             claim_desc = []
-            for c in active_dia:
+            for c, v in normalized_claims:
                 ev = graph.evidence_store.get(c.evidence_id)
-                claim_desc.append(f"{ev.source_id} ({ev.source_revision}): {float(c.value):.0f} mm")
+                claim_desc.append(f"{ev.source_id} ({ev.source_revision}): {v:g} mm ({c.value:g} {c.unit})")
             findings.append(
                 AuditFinding(
                     finding_id=f"find-dia-conflict-{asset.asset_id}",

@@ -1,11 +1,12 @@
 """Audit Mode C: Design vs. As-Built LiDAR observation tolerance verification (3-state metrology).
 
 Strict safety invariants:
-1. Missing uncertainty_mm NEVER silently defaults to 0.0 -> routes to `review`.
-2. Missing registration_residual_mm NEVER silently passes -> routes to `review`.
-3. Non-survey sensor tiers (visual / calibrated RGB) route to `review` for tolerance sign-off.
-4. Disconnected coordinate frames route to `review` without aborting other findings.
-5. Every finding_id is scoped by `capture_id` so multi-epoch captures never collide.
+1. Inactive (quarantined or superseded) scan evidence NEVER yields pass/fail -> routes to `review`.
+2. Missing uncertainty_mm NEVER silently defaults to 0.0 -> routes to `review`.
+3. Missing registration_residual_mm NEVER silently passes -> routes to `review`.
+4. Non-survey sensor tiers (visual / calibrated RGB) route to `review` for tolerance sign-off.
+5. Disconnected coordinate frames route to `review` without aborting other findings.
+6. Every finding_id is scoped by `capture_id` so multi-epoch captures never collide.
 """
 from __future__ import annotations
 
@@ -20,17 +21,18 @@ from .models import AuditFinding
 
 RULE_PIPE_LATERAL_OFFSET = "MODE_C_PIPE_LATERAL_OFFSET"
 RULE_OBSERVABILITY_GATE = "MODE_C_OBSERVABILITY_GATE"
-RULE_VERSION = "1.1.0"
+RULE_VERSION = "1.2.0"
 
 
 def _resolve_uncertainty_mm(obs: Observation, graph: AssetIdentityGraph) -> Optional[float]:
-    """Return explicit measurement uncertainty (including explicit 0.0), or None if undocumented."""
+    """Return explicit measurement uncertainty (including explicit 0.0) from active evidence, or None."""
     if obs.uncertainty_mm is not None:
         return obs.uncertainty_mm
     ev_uncertainties = [
         graph.evidence_store.get(eid).uncertainty_mm
         for eid in obs.evidence_ids
-        if graph.evidence_store.get(eid).uncertainty_mm is not None
+        if graph.evidence_store.is_active(eid)
+        and graph.evidence_store.get(eid).uncertainty_mm is not None
     ]
     if ev_uncertainties:
         return max(ev_uncertainties)
@@ -43,7 +45,7 @@ def run_mode_c(
     max_occlusion_ratio: float = 0.50,
     max_registration_residual_mm: float = 10.0,
 ) -> List[AuditFinding]:
-    """Evaluate pipe lateral offsets with strict uncertainty, registration & observability gates."""
+    """Evaluate pipe lateral offsets with strict evidence-eligibility, uncertainty & observability gates."""
     design = graph.active_design()
     assets_by_id = design.asset_by_id()
     findings: List[AuditFinding] = []
@@ -75,6 +77,31 @@ def run_mode_c(
             if obs.matched_asset_id is None or obs.matched_asset_id not in assets_by_id:
                 continue
             asset = assets_by_id[obs.matched_asset_id]
+
+            # Gate 0: Require active, eligible scan evidence (never pass/fail on quarantined or superseded scans!)
+            inactive_eids = [eid for eid in obs.evidence_ids if not graph.evidence_store.is_active(eid)]
+            if not obs.evidence_ids or inactive_eids:
+                statuses = [
+                    f"{eid}:{graph.evidence_store.get(eid).status}" for eid in inactive_eids
+                ]
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-ev-inactive-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        disposition="review",
+                        summary=(
+                            f"Observation on {asset.tag} ({cap}/{obs.observation_id}) relies on "
+                            f"inactive/ineligible evidence ({', '.join(statuses)}); route to review."
+                        ),
+                    )
+                )
+                continue
 
             # Gate 1: Coordinate frame presence
             if obs.coordinate_frame is None or not graph.frames.has_frame(obs.coordinate_frame):

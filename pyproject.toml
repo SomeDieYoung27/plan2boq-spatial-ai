@@ -1,10 +1,21 @@
 [project]
 name = "plan2boq-spatial-ai"
-version = "0.1.0"
+version = "0.1.1"
 description = "Spatial Verification Infrastructure for the Built World — Design, Measurement, Perception, Audit & Embodied Inspection"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "core-bim",
+    "geometry",
+    "measurement",
+    "synthetic-gen",
+    "audit-engine",
+    "vision-2d",
+    "ezdxf>=1.3",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.8"]
 
 [tool.uv.workspace]
 members = [
@@ -19,6 +30,14 @@ members = [
     "packages/sim_robotics",
     "apps/api",
 ]
+
+[tool.uv.sources]
+core-bim = { workspace = true }
+geometry = { workspace = true }
+measurement = { workspace = true }
+synthetic-gen = { workspace = true }
+audit-engine = { workspace = true }
+vision-2d = { workspace = true }
 
 [tool.ruff]
 line-length = 100
