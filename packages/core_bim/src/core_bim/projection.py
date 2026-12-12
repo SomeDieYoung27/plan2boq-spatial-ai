@@ -4,18 +4,35 @@ Guarantees:
 1. Two drawings/claims of ONE persistent asset_id -> ONE derived quantity (deduplicated, linking all sources).
 2. Two distinct parallel asset_ids -> TWO derived quantities.
 3. Superseded evidence / older revisions stay visible in EvidenceStore but are excluded from active quantities.
-4. Ambiguous observations or conflicting active claims are quarantined rather than silently resolved.
+4. Ambiguous observations or conflicting active claims are quarantined WITH asset_type + property_name
+   so downstream BOQ reconciliation propagates `review` instead of silently passing a partial total.
 """
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from geometry.primitives import CylinderSegment3D
 
 from .graph import AssetIdentityGraph, AssetType, DesignAsset, PropertyClaim
+
+PROJECTED_ASSET_PROPERTIES: dict[AssetType, tuple[str, str]] = {
+    "pipe_run": ("length_m", "m"),
+    "valve": ("count", "nos"),
+    "pump": ("count", "nos"),
+    "equipment": ("count", "nos"),
+    "penetration": ("count", "nos"),
+}
+
+_LENGTH_TO_METRES = {
+    "m": 1.0,
+    "mm": 0.001,
+    "cm": 0.01,
+    "ft": 0.3048,
+    "in": 0.0254,
+}
 
 
 class ProjectedQuantityRow(BaseModel):
@@ -36,6 +53,8 @@ class QuarantinedItem(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     item_id: str
+    asset_type: Optional[AssetType] = None
+    property_name: Optional[str] = None
     reason: str
     candidate_asset_ids: List[str] = Field(default_factory=list)
     evidence_ids: List[str] = Field(default_factory=list)
@@ -55,6 +74,20 @@ class ProjectionResult(BaseModel):
             if r.asset_type == asset_type and r.property_name == property_name:
                 total += r.quantity
         return total
+
+    def quarantined_for(self, asset_type: AssetType, property_name: str) -> List[QuarantinedItem]:
+        return [
+            q
+            for q in self.quarantined
+            if q.asset_type == asset_type and q.property_name == property_name
+        ]
+
+
+def _claim_length_m(claim: PropertyClaim) -> float:
+    unit = claim.unit.strip().lower()
+    if unit not in _LENGTH_TO_METRES:
+        raise ValueError(f"Unsupported length unit {claim.unit!r} on claim {claim.claim_id!r}")
+    return float(claim.value) * _LENGTH_TO_METRES[unit]
 
 
 def _active_and_superseded_claims(
@@ -90,14 +123,16 @@ def project_quantities(
             )
             sup_ids = sorted({c.evidence_id for c in superseded_claims})
             if active_claims:
-                numeric_vals = [float(c.value) for c in active_claims]
+                numeric_vals = [_claim_length_m(c) for c in active_claims]
                 if max(numeric_vals) - min(numeric_vals) > length_agreement_tol_m:
                     quarantined.append(
                         QuarantinedItem(
                             item_id=asset.asset_id,
+                            asset_type=asset.asset_type,
+                            property_name="length_m",
                             reason=(
                                 f"Conflicting active length_m claims on {asset.tag}: "
-                                f"{sorted(set(numeric_vals))} m"
+                                f"{sorted(set(round(v, 4) for v in numeric_vals))} m"
                             ),
                             candidate_asset_ids=[asset.asset_id],
                             evidence_ids=sorted({c.evidence_id for c in active_claims}),

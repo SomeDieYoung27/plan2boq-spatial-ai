@@ -72,33 +72,34 @@ class Evidence(BaseModel):
     confidence: float
     uncertainty_mm: Optional[float] = None
     coordinate_frame: Optional[str] = None
-    timestamp: datetime = Field(default_factory=lambda: datetime(2026, 12, 12, tzinfo=timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     sheet_ref: Optional[SheetRegion] = None
     point_cloud_bbox: Optional[AABB3D] = None
     reviewer_id: Optional[str] = None
     status: EvidenceStatus = "active"
     supersedes_evidence_id: Optional[str] = None
 
-    @field_validator("confidence")
+    @field_validator("confidence", mode="before")
     @classmethod
-    def _valid_confidence(cls, v: float) -> float:
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
-            raise ValueError(f"confidence must be finite, got {v!r}")
+    def _valid_confidence(cls, v: object) -> float:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"confidence must be a strict numeric float, got {v!r}")
         val = float(v)
-        if val < 0.0 or val > 1.0:
-            raise ValueError(f"confidence must be within [0.0, 1.0], got {val}")
+        if not math.isfinite(val) or val < 0.0 or val > 1.0:
+            raise ValueError(f"confidence must be finite and within [0.0, 1.0], got {val}")
         return val
 
-    @field_validator("uncertainty_mm")
+    @field_validator("uncertainty_mm", mode="before")
     @classmethod
-    def _valid_uncertainty(cls, v: Optional[float]) -> Optional[float]:
+    def _valid_uncertainty(cls, v: object) -> Optional[float]:
         if v is None:
             return None
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
-            raise ValueError(f"uncertainty_mm must be finite, got {v!r}")
-        if float(v) < 0.0:
-            raise ValueError(f"uncertainty_mm must be >= 0.0, got {v}")
-        return float(v)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"uncertainty_mm must be a strict numeric float, got {v!r}")
+        val = float(v)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"uncertainty_mm must be finite and >= 0.0, got {val}")
+        return val
 
 
 class EvidenceStore(BaseModel):

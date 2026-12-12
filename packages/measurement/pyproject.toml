@@ -1,6 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "measurement"
-version = "0.1.0"
-description = "Deterministic, source-agnostic quantity measurement engine (IS 1200 & extensible international standards, recipes, Decimal rounding, traceability)"
+version = "0.1.1"
+description = "Deterministic, source-agnostic quantity measurement engine (IS 1200 + extensible standards)"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.0"]
+dependencies = ["pydantic>=2.0", "core-bim"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/measurement"]

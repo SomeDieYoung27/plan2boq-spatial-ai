@@ -1,6 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "synthetic-gen"
-version = "0.1.0"
-description = "Procedural Archetype A CAD, IFC4, noisy LiDAR, BOQ, and injected defect generator"
+version = "0.1.1"
+description = "Procedural Archetype A mechanical room, IFC4, noisy LiDAR, BOQ, and independent expected defect generator"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pydantic>=2.0", "numpy>=1.26", "core-bim", "geometry"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/synthetic_gen"]

@@ -5,10 +5,10 @@ Separates:
 2. ObservationGraph  — what was observed at timestamp T (distinct observation_id)
 3. AssetIdentityGraph — persistent asset_id reconciled across evidence, design revisions & observations
 
-Enforces strict invariants:
+Enforces strict invariants BEFORE Pydantic coercion:
 - Rejects duplicate IDs (levels, assets, claims, connections, observations, evidence)
-- Rejects dangling references (nonexistent levels, hosts, assets, evidence, coordinate frames)
-- Rejects non-finite values, impossible dimensions (<= 0), and out-of-range confidence
+- Rejects dangling references and cross-project mismatches (design & capture project_id)
+- Rejects strings, booleans, NaN/Inf, and non-positive numbers on dimensional properties
 - Never upgrades a bare numeric value silently to measured / confidence=1.0
 - Separates physical containment from logical connectivity
 """
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -25,7 +25,7 @@ from geometry.primitives import Geometry3D
 
 from .evidence import EvidenceStore, ProvenanceOrigin
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.1.1"
 
 AssetType = Literal[
     "room",
@@ -57,6 +57,17 @@ POSITIVE_DIMENSION_PROPS = frozenset(
     }
 )
 
+_EXPECTED_UNITS_BY_PROP: Dict[str, frozenset[str]] = {
+    "length_m": frozenset({"m", "mm", "cm", "ft", "in"}),
+    "width_m": frozenset({"m", "mm", "cm", "ft", "in"}),
+    "height_m": frozenset({"m", "mm", "cm", "ft", "in"}),
+    "thickness_m": frozenset({"m", "mm", "cm", "ft", "in"}),
+    "diameter_mm": frozenset({"mm", "m", "cm", "in"}),
+    "outer_diameter_mm": frozenset({"mm", "m", "cm", "in"}),
+    "area_m2": frozenset({"m2", "sqft", "sft"}),
+    "volume_m3": frozenset({"m3", "cft"}),
+}
+
 
 class LevelDef(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -66,27 +77,31 @@ class LevelDef(BaseModel):
     elevation_m: float
     floor_to_floor_m: Optional[float] = None
 
-    @field_validator("elevation_m")
+    @field_validator("elevation_m", mode="before")
     @classmethod
-    def _finite_elev(cls, v: float) -> float:
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
-            raise ValueError(f"elevation_m must be finite, got {v!r}")
-        return float(v)
+    def _finite_elev(cls, v: Any) -> float:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"elevation_m must be a strict numeric float, got {v!r}")
+        val = float(v)
+        if not math.isfinite(val):
+            raise ValueError(f"elevation_m must be finite, got {val!r}")
+        return val
 
-    @field_validator("floor_to_floor_m")
+    @field_validator("floor_to_floor_m", mode="before")
     @classmethod
-    def _pos_f2f(cls, v: Optional[float]) -> Optional[float]:
+    def _pos_f2f(cls, v: Any) -> Optional[float]:
         if v is None:
             return None
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
-            raise ValueError(f"floor_to_floor_m must be finite, got {v!r}")
-        if float(v) <= 0.0:
-            raise ValueError(f"floor_to_floor_m must be > 0, got {v}")
-        return float(v)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"floor_to_floor_m must be a strict numeric float, got {v!r}")
+        val = float(v)
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"floor_to_floor_m must be finite and > 0, got {val}")
+        return val
 
 
 class PropertyClaim(BaseModel):
-    """Explicitly sourced property assertion. Rejects bare floats with implicit provenance."""
+    """Explicitly sourced property assertion. Strictly validates types BEFORE Pydantic coercion."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -97,19 +112,45 @@ class PropertyClaim(BaseModel):
     origin: ProvenanceOrigin
     evidence_id: str = Field(min_length=1)
 
-    @model_validator(mode="after")
-    def _check_value(self) -> "PropertyClaim":
-        if isinstance(self.value, bool):
-            raise ValueError("PropertyClaim.value cannot be a boolean")
-        if isinstance(self.value, (int, float)):
-            val = float(self.value)
-            if not math.isfinite(val):
-                raise ValueError(f"PropertyClaim {self.claim_id!r} has non-finite value {val!r}")
-            if self.property_name in POSITIVE_DIMENSION_PROPS and val <= 0.0:
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_raw_before_coercion(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            raise ValueError("PropertyClaim must be a structured mapping, not a bare value")
+        raw_val = data.get("value")
+        prop_name = data.get("property_name")
+        unit = str(data.get("unit", "")).strip().lower()
+
+        # Never accept bools anywhere (Python bool is a subclass of int!)
+        if isinstance(raw_val, bool):
+            raise ValueError(f"PropertyClaim.value cannot be a boolean ({raw_val!r})")
+
+        if prop_name in POSITIVE_DIMENSION_PROPS:
+            if not isinstance(raw_val, (int, float)):
                 raise ValueError(
-                    f"PropertyClaim {self.claim_id!r} for {self.property_name!r} must be > 0, got {val}"
+                    f"Dimensional property {prop_name!r} requires a strict finite positive number, "
+                    f"got {type(raw_val).__name__} ({raw_val!r})"
                 )
-        return self
+            val = float(raw_val)
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError(
+                    f"Dimensional property {prop_name!r} must be finite and > 0, got {raw_val!r}"
+                )
+            allowed_units = _EXPECTED_UNITS_BY_PROP.get(prop_name)
+            if allowed_units is not None and unit not in allowed_units:
+                raise ValueError(
+                    f"Incompatible unit {unit!r} for dimensional property {prop_name!r}; "
+                    f"expected one of {sorted(allowed_units)}"
+                )
+        elif isinstance(raw_val, (int, float)):
+            if not math.isfinite(float(raw_val)):
+                raise ValueError(f"Numeric PropertyClaim.value must be finite, got {raw_val!r}")
+        elif isinstance(raw_val, str):
+            if not raw_val.strip():
+                raise ValueError("Categorical PropertyClaim.value cannot be blank")
+        else:
+            raise ValueError(f"Unsupported PropertyClaim.value type: {type(raw_val).__name__}")
+        return data
 
 
 class LogicalConnection(BaseModel):
@@ -223,7 +264,7 @@ class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     observation_id: str = Field(min_length=1)
-    timestamp: datetime = Field(default_factory=lambda: datetime(2026, 12, 12, tzinfo=timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     sensor_tier: SensorTier
     matched_asset_id: Optional[str] = None
     candidate_asset_ids: List[str] = Field(default_factory=list)
@@ -235,21 +276,27 @@ class Observation(BaseModel):
     uncertainty_mm: Optional[float] = None
     evidence_ids: List[str] = Field(min_length=1)
 
-    @field_validator("occlusion_ratio")
+    @field_validator("occlusion_ratio", mode="before")
     @classmethod
-    def _valid_occlusion(cls, v: float) -> float:
-        if not math.isfinite(v) or v < 0.0 or v > 1.0:
-            raise ValueError(f"occlusion_ratio must be in [0.0, 1.0], got {v}")
-        return float(v)
+    def _valid_occlusion(cls, v: Any) -> float:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"occlusion_ratio must be a strict numeric float, got {v!r}")
+        val = float(v)
+        if not math.isfinite(val) or val < 0.0 or val > 1.0:
+            raise ValueError(f"occlusion_ratio must be in [0.0, 1.0], got {val}")
+        return val
 
-    @field_validator("registration_residual_mm", "uncertainty_mm")
+    @field_validator("registration_residual_mm", "uncertainty_mm", mode="before")
     @classmethod
-    def _non_neg_optional(cls, v: Optional[float]) -> Optional[float]:
+    def _non_neg_optional(cls, v: Any) -> Optional[float]:
         if v is None:
             return None
-        if not math.isfinite(v) or v < 0.0:
-            raise ValueError(f"Metric uncertainty/residual must be finite and >= 0, got {v}")
-        return float(v)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"Metric uncertainty/residual must be numeric, got {v!r}")
+        val = float(v)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"Metric uncertainty/residual must be finite and >= 0, got {val}")
+        return val
 
     @property
     def is_ambiguous(self) -> bool:
@@ -264,7 +311,7 @@ class ObservationGraph(BaseModel):
     schema_version: str = SCHEMA_VERSION
     project_id: str = Field(min_length=1)
     capture_id: str = Field(min_length=1)
-    timestamp: datetime = Field(default_factory=lambda: datetime(2026, 12, 12, tzinfo=timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     observations: List[Observation] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -297,6 +344,11 @@ class AssetIdentityGraph(BaseModel):
         all_asset_ids = set()
 
         for dg in self.design_revisions:
+            if dg.project_id != self.project_id:
+                raise ValueError(
+                    f"DesignGraph revision {dg.design_revision!r} belongs to project "
+                    f"{dg.project_id!r}, expected {self.project_id!r}"
+                )
             if dg.design_revision in rev_map:
                 raise ValueError(f"Duplicate design_revision: {dg.design_revision!r}")
             rev_map[dg.design_revision] = dg
@@ -328,6 +380,11 @@ class AssetIdentityGraph(BaseModel):
 
         cap_ids = set()
         for og in self.observations:
+            if og.project_id != self.project_id:
+                raise ValueError(
+                    f"ObservationGraph capture {og.capture_id!r} belongs to project "
+                    f"{og.project_id!r}, expected {self.project_id!r}"
+                )
             if og.capture_id in cap_ids:
                 raise ValueError(f"Duplicate capture_id: {og.capture_id!r}")
             cap_ids.add(og.capture_id)

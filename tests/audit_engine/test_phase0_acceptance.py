@@ -177,14 +177,18 @@ def test_clean_negative_control_cost_gating_reviewer_separation_reproducibility_
     )
     assert len(r1.reviewer_decisions) == 1
 
-    # Single-command CLI exit gate
+    # Single-command CLI exit gate (replayable inputs separated from ground truth)
     out_dir = tmp_path / "cli_run"
     assert cli_main(["--out", str(out_dir), "--seed", "42"]) == 0
     for fname in [
         "mechanical_room.ifc",
-        "mechanical_room_scan.ply",
         "audit_report.json",
         "ifc_roundtrip.json",
-        "expected_manifest.json",
+        "inputs/input_bundle.json",
+        "inputs/plan_sheet.json",
+        "inputs/schedule_table.json",
+        "inputs/submitted_boq.json",
+        "inputs/mechanical_room_scan.ply",
+        "ground_truth/expected_manifest.json",
     ]:
-        assert (out_dir / fname).exists()
+        assert (out_dir / fname).exists(), fname

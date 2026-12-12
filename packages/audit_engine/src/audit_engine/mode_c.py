@@ -1,9 +1,17 @@
-"""Audit Mode C: Design vs. As-Built LiDAR observation tolerance verification (3-state metrology)."""
+"""Audit Mode C: Design vs. As-Built LiDAR observation tolerance verification (3-state metrology).
+
+Strict safety invariants:
+1. Missing uncertainty_mm NEVER silently defaults to 0.0 -> routes to `review`.
+2. Missing registration_residual_mm NEVER silently passes -> routes to `review`.
+3. Non-survey sensor tiers (visual / calibrated RGB) route to `review` for tolerance sign-off.
+4. Disconnected coordinate frames route to `review` without aborting other findings.
+5. Every finding_id is scoped by `capture_id` so multi-epoch captures never collide.
+"""
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
-from core_bim.graph import AssetIdentityGraph
+from core_bim.graph import AssetIdentityGraph, Observation
 from geometry.distances import lateral_offset_between_cylinders_mm
 from geometry.primitives import CylinderSegment3D
 from geometry.uncertainty import evaluate_inclusive_tolerance
@@ -12,7 +20,21 @@ from .models import AuditFinding
 
 RULE_PIPE_LATERAL_OFFSET = "MODE_C_PIPE_LATERAL_OFFSET"
 RULE_OBSERVABILITY_GATE = "MODE_C_OBSERVABILITY_GATE"
-RULE_VERSION = "1.0.0"
+RULE_VERSION = "1.1.0"
+
+
+def _resolve_uncertainty_mm(obs: Observation, graph: AssetIdentityGraph) -> Optional[float]:
+    """Return explicit measurement uncertainty (including explicit 0.0), or None if undocumented."""
+    if obs.uncertainty_mm is not None:
+        return obs.uncertainty_mm
+    ev_uncertainties = [
+        graph.evidence_store.get(eid).uncertainty_mm
+        for eid in obs.evidence_ids
+        if graph.evidence_store.get(eid).uncertainty_mm is not None
+    ]
+    if ev_uncertainties:
+        return max(ev_uncertainties)
+    return None
 
 
 def run_mode_c(
@@ -21,21 +43,19 @@ def run_mode_c(
     max_occlusion_ratio: float = 0.50,
     max_registration_residual_mm: float = 10.0,
 ) -> List[AuditFinding]:
-    """Evaluate pipe lateral offsets with strict uncertainty vs. tolerance separation.
-    Occluded, poorly registered, unframed, or ambiguous observations ALWAYS return `review`
-    (request review/rescan; never falsely mark missing or complete).
-    """
+    """Evaluate pipe lateral offsets with strict uncertainty, registration & observability gates."""
     design = graph.active_design()
     assets_by_id = design.asset_by_id()
     findings: List[AuditFinding] = []
 
     for og in graph.observations:
+        cap = og.capture_id
         for obs in og.observations:
             # Ambiguous match -> quarantine for review
             if obs.is_ambiguous:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-obs-ambig-{obs.observation_id}",
+                        finding_id=f"find-obs-ambig-{cap}-{obs.observation_id}",
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -45,8 +65,8 @@ def run_mode_c(
                         unit="mm",
                         disposition="review",
                         summary=(
-                            f"Ambiguous observation {obs.observation_id} matches multiple candidates "
-                            f"{obs.candidate_asset_ids}; quarantined for manual review."
+                            f"Ambiguous observation {obs.observation_id} ({cap}) matches multiple "
+                            f"candidates {obs.candidate_asset_ids}; quarantined for manual review."
                         ),
                     )
                 )
@@ -56,11 +76,11 @@ def run_mode_c(
                 continue
             asset = assets_by_id[obs.matched_asset_id]
 
-            # Observability & registration gates BEFORE geometric evaluation
+            # Gate 1: Coordinate frame presence
             if obs.coordinate_frame is None or not graph.frames.has_frame(obs.coordinate_frame):
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-frame-{obs.observation_id}",
+                        finding_id=f"find-frame-{cap}-{obs.observation_id}",
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -70,17 +90,18 @@ def run_mode_c(
                         unit="mm",
                         disposition="review",
                         summary=(
-                            f"Missing or unregistered coordinate frame on {asset.tag} ({obs.observation_id}); "
+                            f"Missing or unregistered coordinate frame on {asset.tag} ({cap}/{obs.observation_id}); "
                             "request review/rescan (not marked missing or complete)."
                         ),
                     )
                 )
                 continue
 
+            # Gate 2: Occlusion / missing geometry
             if obs.occlusion_ratio > max_occlusion_ratio or obs.geometry is None:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-occl-{obs.observation_id}",
+                        finding_id=f"find-occl-{cap}-{obs.observation_id}",
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -92,20 +113,39 @@ def run_mode_c(
                         expected_value=max_occlusion_ratio,
                         disposition="review",
                         summary=(
-                            f"Occluded observation on {asset.tag} (occlusion={obs.occlusion_ratio:.2f} > "
+                            f"Occluded observation on {asset.tag} ({cap}, occlusion={obs.occlusion_ratio:.2f} > "
                             f"{max_occlusion_ratio:.2f}); request review/rescan (not marked missing or complete)."
                         ),
                     )
                 )
                 continue
 
-            if (
-                obs.registration_residual_mm is not None
-                and obs.registration_residual_mm > max_registration_residual_mm
-            ):
+            # Gate 3: Registration quality MUST be documented AND within threshold
+            if obs.registration_residual_mm is None:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-reg-{obs.observation_id}",
+                        finding_id=f"find-reg-missing-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        expected_value=max_registration_residual_mm,
+                        disposition="review",
+                        summary=(
+                            f"Missing registration quality metadata on {asset.tag} ({cap}); "
+                            "cannot certify metric alignment without documented residual."
+                        ),
+                    )
+                )
+                continue
+
+            if obs.registration_residual_mm > max_registration_residual_mm:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-reg-{cap}-{obs.observation_id}",
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -117,8 +157,52 @@ def run_mode_c(
                         observed_value=obs.registration_residual_mm,
                         disposition="review",
                         summary=(
-                            f"Poor scan registration on {asset.tag} (residual={obs.registration_residual_mm:.1f} mm > "
+                            f"Poor scan registration on {asset.tag} ({cap}, residual={obs.registration_residual_mm:.1f} mm > "
                             f"{max_registration_residual_mm:.1f} mm); request review/rescan."
+                        ),
+                    )
+                )
+                continue
+
+            # Gate 4: Sensor tier must be survey-controlled for tolerance sign-off
+            if obs.sensor_tier != "survey_controlled":
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-tier-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        disposition="review",
+                        summary=(
+                            f"Sensor tier {obs.sensor_tier!r} on {asset.tag} ({cap}) is not "
+                            "survey_controlled; route tolerance decision to review."
+                        ),
+                    )
+                )
+                continue
+
+            # Gate 5: Explicit uncertainty MUST be present (never silently default None -> 0.0!)
+            unc_mm = _resolve_uncertainty_mm(obs, graph)
+            if unc_mm is None:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-unc-missing-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        expected_value=allowed_lateral_offset_mm,
+                        disposition="review",
+                        summary=(
+                            f"Missing measurement uncertainty on {asset.tag} ({cap}); "
+                            "unknown uncertainty cannot default to zero — route to review."
                         ),
                     )
                 )
@@ -129,13 +213,34 @@ def run_mode_c(
             ):
                 continue
 
-            # Transform observed endpoints into the design asset's coordinate frame
-            obs_start_in_design = graph.frames.transform_point(
-                obs.geometry.start, obs.coordinate_frame, asset.coordinate_frame
-            )
-            obs_end_in_design = graph.frames.transform_point(
-                obs.geometry.end, obs.coordinate_frame, asset.coordinate_frame
-            )
+            # Gate 6: Gracefully handle disconnected coordinate frames without aborting the audit
+            try:
+                obs_start_in_design = graph.frames.transform_point(
+                    obs.geometry.start, obs.coordinate_frame, asset.coordinate_frame
+                )
+                obs_end_in_design = graph.frames.transform_point(
+                    obs.geometry.end, obs.coordinate_frame, asset.coordinate_frame
+                )
+            except (ValueError, KeyError) as exc:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-frame-disc-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        disposition="review",
+                        summary=(
+                            f"Disconnected coordinate frame on {asset.tag} ({cap}): {exc}; "
+                            "route to registration review without aborting audit."
+                        ),
+                    )
+                )
+                continue
+
             obs_cyl_aligned = CylinderSegment3D(
                 start=obs_start_in_design,
                 end=obs_end_in_design,
@@ -143,7 +248,6 @@ def run_mode_c(
             )
 
             offset_mm = lateral_offset_between_cylinders_mm(asset.geometry, obs_cyl_aligned)
-            unc_mm = obs.uncertainty_mm if obs.uncertainty_mm is not None else 0.0
             disposition, detail = evaluate_inclusive_tolerance(
                 observed_mm=offset_mm,
                 uncertainty_mm=unc_mm,
@@ -152,7 +256,7 @@ def run_mode_c(
 
             findings.append(
                 AuditFinding(
-                    finding_id=f"find-offset-{obs.observation_id}",
+                    finding_id=f"find-offset-{cap}-{obs.observation_id}",
                     rule_id=RULE_PIPE_LATERAL_OFFSET,
                     rule_version=RULE_VERSION,
                     mode="mode_c",
@@ -165,7 +269,7 @@ def run_mode_c(
                     uncertainty_mm=unc_mm,
                     location=obs_cyl_aligned.midpoint(),
                     disposition=disposition,
-                    summary=f"{asset.tag} lateral offset check: {detail}",
+                    summary=f"{asset.tag} ({cap}) lateral offset check: {detail}",
                 )
             )
 

@@ -1,6 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "core-bim"
-version = "0.1.0"
-description = "Shared 3D SpatialGraph (Pydantic v2), IfcOpenShell IFC4 export, and BOQ/BOM/Schedule/DXF docgen"
+version = "0.1.1"
+description = "Shared 3-graph spatial contracts (Pydantic v2), EvidenceStore, units, IfcOpenShell IFC4 I/O & projection"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pydantic>=2.0", "numpy>=1.26", "ifcopenshell>=0.8", "geometry"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/core_bim"]

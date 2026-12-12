@@ -1,6 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "audit-engine"
-version = "0.1.0"
-description = "Deterministic physical error, code compliance, cross-sheet, as-built LiDAR diff & RL reward oracle"
+version = "0.1.1"
+description = "Deterministic physical error, code compliance, cross-sheet, as-built LiDAR diff & non-circular RL oracle"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pydantic>=2.0", "core-bim", "geometry", "measurement"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/audit_engine"]

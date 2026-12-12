@@ -1,10 +1,13 @@
-"""IfcOpenShell IFC4 export and round-trip import verification with persistent GlobalIds.
+"""IfcOpenShell IFC4 export and independent physical geometry round-trip verification.
 
-Notes:
-- Persistent IFC GlobalIds are deterministically derived from `asset_id` via UUID5 so
-  re-exports preserve exact IFC identities.
-- Revit compatibility must be validated and recorded separately in Autodesk Revit;
-  passing IfcOpenShell round-trip validation establishes IFC4 schema & geometry integrity only.
+Key guarantees:
+1. Composes every asset's local geometry with its registered coordinate frame transform
+   (translation + rotation) into the project root/world frame before writing IFC placements.
+2. Persistent IFC GlobalIds are deterministically derived from `asset_id` via UUID5.
+3. `round_trip_read_ifc4` independently extracts physical placement, orientation, profile
+   dimensions, depth, and volume directly from the IFC `ObjectPlacement` and `Body` solid
+   representation — NEVER trusting exporter-authored property sets for geometry verification.
+4. Autodesk Revit compatibility must be validated separately in Revit.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from geometry.primitives import BoxSolid3D, CylinderSegment3D
 
-from .graph import AssetIdentityGraph, AssetType, DesignAsset
+from .graph import AssetIdentityGraph, AssetType
 
 _GUID_NAMESPACE = uuid.UUID("7f3b8f3c-1c7e-4b3b-9e68-0a9f2d5e6c11")
 
@@ -57,7 +60,7 @@ def _z_axis_rotation_matrix(axis: np.ndarray) -> np.ndarray:
 
 
 def export_design_to_ifc4(graph: AssetIdentityGraph, out_path: Path) -> Path:
-    """Export active DesignGraph to a schema-valid IFC4 file using IfcOpenShell API."""
+    """Export active DesignGraph to schema-valid IFC4 in world coordinates using IfcOpenShell."""
     import ifcopenshell
     import ifcopenshell.api
 
@@ -95,9 +98,14 @@ def export_design_to_ifc4(graph: AssetIdentityGraph, out_path: Path) -> Path:
         elem = ifcopenshell.api.run("root.create_entity", model, ifc_class=ifc_class, name=asset.tag)
         elem.GlobalId = deterministic_ifc_guid(asset.asset_id)
         elem.Tag = asset.tag
-        ifcopenshell.api.run("spatial.assign_container", model, relating_structure=storeys[asset.level_id], products=[elem])
+        ifcopenshell.api.run(
+            "spatial.assign_container", model, relating_structure=storeys[asset.level_id], products=[elem]
+        )
 
-        # Create exact parametric extruded solid representation
+        # Compose registered coordinate frame transform into project root (world) coordinates
+        _, frame_to_root = graph.frames.transform_to_root(asset.coordinate_frame)
+        frame_mat = frame_to_root.as_matrix()
+
         geom = asset.geometry
         if isinstance(geom, BoxSolid3D):
             profile = model.create_entity(
@@ -125,7 +133,7 @@ def export_design_to_ifc4(graph: AssetIdentityGraph, out_path: Path) -> Path:
             )
             ifcopenshell.api.run("geometry.assign_representation", model, product=elem, representation=rep)
             c, s = math.cos(geom.yaw_rad), math.sin(geom.yaw_rad)
-            mat = np.array(
+            local_mat = np.array(
                 [
                     [c, -s, 0.0, geom.center.x],
                     [s, c, 0.0, geom.center.y],
@@ -134,7 +142,8 @@ def export_design_to_ifc4(graph: AssetIdentityGraph, out_path: Path) -> Path:
                 ],
                 dtype=np.float64,
             )
-            ifcopenshell.api.run("geometry.edit_object_placement", model, product=elem, matrix=mat)
+            world_mat = frame_mat @ local_mat
+            ifcopenshell.api.run("geometry.edit_object_placement", model, product=elem, matrix=world_mat)
 
         elif isinstance(geom, CylinderSegment3D):
             profile = model.create_entity(
@@ -164,26 +173,25 @@ def export_design_to_ifc4(graph: AssetIdentityGraph, out_path: Path) -> Path:
                 [geom.end.x - geom.start.x, geom.end.y - geom.start.y, geom.end.z - geom.start.z],
                 dtype=np.float64,
             )
-            rot = _z_axis_rotation_matrix(axis)
-            mat = np.eye(4, dtype=np.float64)
-            mat[:3, :3] = rot
-            mat[:3, 3] = [geom.start.x, geom.start.y, geom.start.z]
-            ifcopenshell.api.run("geometry.edit_object_placement", model, product=elem, matrix=mat)
+            local_mat = np.eye(4, dtype=np.float64)
+            local_mat[:3, :3] = _z_axis_rotation_matrix(axis)
+            local_mat[:3, 3] = [geom.start.x, geom.start.y, geom.start.z]
+            world_mat = frame_mat @ local_mat
+            ifcopenshell.api.run("geometry.edit_object_placement", model, product=elem, matrix=world_mat)
 
-        # Attach provenance & persistent asset_id property set
+        # Metadata property set (identity & revision only; geometry is verified directly from IFC solids)
         pset = ifcopenshell.api.run("pset.add_pset", model, product=elem, name="Pset_SpatialVerification")
-        props: Dict[str, object] = {
-            "AssetId": asset.asset_id,
-            "AssetType": asset.asset_type,
-            "Tag": asset.tag,
-            "DesignRevision": design.design_revision,
-        }
-        if isinstance(geom, CylinderSegment3D):
-            props["LengthM"] = round(geom.length_m, 6)
-            props["DiameterMM"] = round(geom.diameter_mm, 3)
-        elif isinstance(geom, BoxSolid3D):
-            props["VolumeM3"] = round(geom.volume(), 6)
-        ifcopenshell.api.run("pset.edit_pset", model, pset=pset, properties=props)
+        ifcopenshell.api.run(
+            "pset.edit_pset",
+            model,
+            pset=pset,
+            properties={
+                "AssetId": asset.asset_id,
+                "AssetType": asset.asset_type,
+                "Tag": asset.tag,
+                "DesignRevision": design.design_revision,
+            },
+        )
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -192,6 +200,8 @@ def export_design_to_ifc4(graph: AssetIdentityGraph, out_path: Path) -> Path:
 
 
 class RoundTripElement(BaseModel):
+    """Physical geometry & placement recovered independently from IFC representation (not Psets)."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     global_id: str
@@ -199,8 +209,11 @@ class RoundTripElement(BaseModel):
     asset_id: Optional[str]
     tag: Optional[str]
     design_revision: Optional[str]
+    world_origin_m: Optional[Tuple[float, float, float]] = None
+    world_axis: Optional[Tuple[float, float, float]] = None
     length_m: Optional[float] = None
     diameter_mm: Optional[float] = None
+    box_dims_m: Optional[Tuple[float, float, float]] = None
     volume_m3: Optional[float] = None
 
 
@@ -213,9 +226,10 @@ class IfcRoundTripSummary(BaseModel):
 
 
 def round_trip_read_ifc4(ifc_path: Path) -> IfcRoundTripSummary:
-    """Re-open an IFC4 file with IfcOpenShell, validate schema, and recover persistent IDs & geometry."""
+    """Open IFC4, validate schema, and independently recover physical placement & solid geometry."""
     import ifcopenshell
     import ifcopenshell.util.element
+    import ifcopenshell.util.placement
     import ifcopenshell.validate
 
     model = ifcopenshell.open(str(ifc_path))
@@ -227,6 +241,56 @@ def round_trip_read_ifc4(ifc_path: Path) -> IfcRoundTripSummary:
     for prod in model.by_type("IfcElement"):
         psets = ifcopenshell.util.element.get_psets(prod)
         sv = psets.get("Pset_SpatialVerification", {})
+
+        world_origin_m: Optional[Tuple[float, float, float]] = None
+        world_axis: Optional[Tuple[float, float, float]] = None
+        length_m: Optional[float] = None
+        diameter_mm: Optional[float] = None
+        box_dims_m: Optional[Tuple[float, float, float]] = None
+        volume_m3: Optional[float] = None
+
+        if prod.ObjectPlacement is not None and prod.Representation is not None:
+            placement = ifcopenshell.util.placement.get_local_placement(prod.ObjectPlacement)
+            body = next(
+                (r for r in prod.Representation.Representations if r.RepresentationIdentifier == "Body"),
+                None,
+            )
+            if body is not None and body.Items:
+                solid = body.Items[0]
+                if solid.is_a("IfcExtrudedAreaSolid"):
+                    solid_pos = (
+                        ifcopenshell.util.placement.get_axis2placement(solid.Position)
+                        if solid.Position is not None
+                        else np.eye(4)
+                    )
+                    full = placement @ solid_pos
+                    world_origin_m = (
+                        round(float(full[0, 3]), 6),
+                        round(float(full[1, 3]), 6),
+                        round(float(full[2, 3]), 6),
+                    )
+                    dir_ratios = np.asarray(solid.ExtrudedDirection.DirectionRatios, dtype=np.float64)
+                    dir_ratios = dir_ratios / np.linalg.norm(dir_ratios)
+                    w_axis = full[:3, :3] @ dir_ratios
+                    w_axis = w_axis / np.linalg.norm(w_axis)
+                    world_axis = (
+                        round(float(w_axis[0]), 6),
+                        round(float(w_axis[1]), 6),
+                        round(float(w_axis[2]), 6),
+                    )
+                    depth = float(solid.Depth)
+                    profile = solid.SweptArea
+                    if profile.is_a("IfcCircleProfileDef"):
+                        radius = float(profile.Radius)
+                        length_m = round(depth, 6)
+                        diameter_mm = round(2000.0 * radius, 3)
+                        volume_m3 = round(math.pi * radius * radius * depth, 6)
+                    elif profile.is_a("IfcRectangleProfileDef"):
+                        xdim = float(profile.XDim)
+                        ydim = float(profile.YDim)
+                        box_dims_m = (round(xdim, 6), round(ydim, 6), round(depth, 6))
+                        volume_m3 = round(xdim * ydim * depth, 6)
+
         elements.append(
             RoundTripElement(
                 global_id=prod.GlobalId,
@@ -234,9 +298,12 @@ def round_trip_read_ifc4(ifc_path: Path) -> IfcRoundTripSummary:
                 asset_id=sv.get("AssetId"),
                 tag=sv.get("Tag") or prod.Tag,
                 design_revision=sv.get("DesignRevision"),
-                length_m=sv.get("LengthM"),
-                diameter_mm=sv.get("DiameterMM"),
-                volume_m3=sv.get("VolumeM3"),
+                world_origin_m=world_origin_m,
+                world_axis=world_axis,
+                length_m=length_m,
+                diameter_mm=diameter_mm,
+                box_dims_m=box_dims_m,
+                volume_m3=volume_m3,
             )
         )
     return IfcRoundTripSummary(

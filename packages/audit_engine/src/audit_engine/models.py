@@ -34,7 +34,7 @@ class ReviewerDecision(BaseModel):
     reviewer_id: str = Field(min_length=1)
     decision: Literal["accepted", "overridden", "dismissed"]
     note: str = ""
-    timestamp: datetime = Field(default_factory=lambda: datetime(2026, 12, 12, tzinfo=timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class AuditFinding(BaseModel):
@@ -64,7 +64,7 @@ class AuditReport(BaseModel):
 
     project_id: str
     design_revision: str
-    engine_version: str = "0.1.0"
+    engine_version: str = "0.1.1"
     findings: List[AuditFinding] = Field(default_factory=list)
     reviewer_decisions: List[ReviewerDecision] = Field(default_factory=list)
 

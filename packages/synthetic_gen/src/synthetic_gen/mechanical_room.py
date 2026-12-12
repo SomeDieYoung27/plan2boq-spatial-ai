@@ -1,8 +1,9 @@
 """Deterministic Data Center Mechanical Room synthetic generator (chilled-water piping wedge).
 
 Produces strictly separated outputs:
-1. AuditInputBundle       — DesignGraph, ObservationGraph, EvidenceStore, SubmittedBoq, point cloud
-2. ExpectedDefectManifest — Independent test oracle inaccessible to audit_engine (no circular grading)
+1. AuditInputBundle       — Shared contract (from core_bim.contracts); ZERO expected answers inside.
+2. ExpectedDefectManifest — Independent Mode B + Mode C ground-truth test oracle (never calls audit_engine).
+3. Synthetic 3D point cloud (.ply / ndarray) + standalone replayable plan/schedule dicts.
 """
 from __future__ import annotations
 
@@ -11,11 +12,20 @@ import math
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
+from core_bim.contracts import (
+    AuditInputBundle,
+    ExpectedDefect,
+    ExpectedDefectManifest,
+    RateEntry,
+    SplitName,
+    SubmittedBoq,
+    SubmittedBoqLine,
+)
 from core_bim.evidence import Evidence, EvidenceStore, SheetRegion
 from core_bim.graph import (
     AssetIdentityGraph,
@@ -30,7 +40,20 @@ from core_bim.graph import (
 from geometry.frames import CoordinateFrame, FrameRegistry, SE3
 from geometry.primitives import BoxSolid3D, CylinderSegment3D, Point3D
 
-SplitName = Literal["train", "val", "test"]
+__all__ = [
+    "AuditInputBundle",
+    "ExpectedDefect",
+    "ExpectedDefectManifest",
+    "MechanicalRoomConfig",
+    "RateEntry",
+    "SplitName",
+    "SubmittedBoq",
+    "SubmittedBoqLine",
+    "assign_layout_family_split",
+    "build_replayable_sheet_artifacts",
+    "generate_mechanical_room",
+    "write_ascii_ply",
+]
 
 
 def assign_layout_family_split(layout_family: str) -> SplitName:
@@ -41,69 +64,6 @@ def assign_layout_family_split(layout_family: str) -> SplitName:
     if h < 85:
         return "val"
     return "test"
-
-
-class SubmittedBoqLine(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    line_id: str
-    asset_type: Literal["pipe_run", "valve", "pump", "equipment", "slab"]
-    description: str
-    submitted_quantity: Decimal
-    unit: str
-    source_sheet_ids: List[str] = Field(default_factory=list)
-
-
-class SubmittedBoq(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    submission_id: str
-    contractor_name: str
-    lines: List[SubmittedBoqLine] = Field(default_factory=list)
-
-
-class RateEntry(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    asset_type: str
-    unit: str
-    unit_rate: Decimal
-    currency: str
-    rate_source: str
-    effective_date: date
-
-
-class AuditInputBundle(BaseModel):
-    """Everything passed into audit_engine. Contains ZERO expected answers or defect manifests."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    project_id: str
-    layout_family: str
-    split: SplitName
-    seed: int
-    graph: AssetIdentityGraph
-    submitted_boq: SubmittedBoq
-    rates: Dict[str, RateEntry] = Field(default_factory=dict)
-
-
-class ExpectedDefect(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    rule_id: str
-    asset_id: str
-    expected_disposition: Literal["pass", "review", "fail"]
-    reason: str
-
-
-class ExpectedDefectManifest(BaseModel):
-    """Independent ground-truth test manifest strictly separated from AuditInputBundle."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    project_id: str
-    seed: int
-    expected_items: List[ExpectedDefect] = Field(default_factory=list)
 
 
 class MechanicalRoomConfig(BaseModel):
@@ -120,6 +80,7 @@ class MechanicalRoomConfig(BaseModel):
     include_second_pipe: bool = True
     pipe_length_m: float = 10.0
     pipe_diameter_mm: float = 200.0
+    allowed_lateral_offset_mm: float = 15.0
 
     # Mode B (Drawings / Schedule / Revision / BOQ) knobs
     duplicate_pipe1_across_two_sheets: bool = False
@@ -190,6 +151,92 @@ def write_ascii_ply(points_xyz: np.ndarray, out_path: Path) -> Path:
     return out_path
 
 
+def _independent_offset_disposition(
+    offset_mm: float, uncertainty_mm: float, allowed_mm: float
+) -> str:
+    """Independent ground-truth metrology check (does NOT call audit_engine)."""
+    lo = max(0.0, abs(offset_mm) - uncertainty_mm)
+    hi = abs(offset_mm) + uncertainty_mm
+    if hi <= allowed_mm + 1e-9:
+        return "pass"
+    if lo > allowed_mm + 1e-9:
+        return "fail"
+    return "review"
+
+
+def build_replayable_sheet_artifacts(cfg: MechanicalRoomConfig) -> Tuple[dict, dict]:
+    """Return standalone replayable plan sheet & schedule table JSON payloads for a config."""
+    plan_items = [
+        {
+            "sheet_id": "M-101",
+            "revision": cfg.design_revision,
+            "tag": "CHW-S-01",
+            "asset_type": "pipe_run",
+            "length_m": cfg.pipe_length_m,
+            "diameter_mm": cfg.pipe_diameter_mm,
+        },
+        {
+            "sheet_id": "M-101",
+            "revision": cfg.design_revision,
+            "tag": "SLB-01",
+            "asset_type": "slab",
+            "size_m": [12.0, 8.0, 0.30],
+        },
+    ]
+    if cfg.include_second_pipe:
+        plan_items.append(
+            {
+                "sheet_id": "M-101",
+                "revision": cfg.design_revision,
+                "tag": "CHW-R-02",
+                "asset_type": "pipe_run",
+                "length_m": cfg.pipe_length_m,
+                "diameter_mm": cfg.pipe_diameter_mm,
+            }
+        )
+    if cfg.duplicate_pipe1_across_two_sheets:
+        plan_items.append(
+            {
+                "sheet_id": "M-104",
+                "revision": cfg.design_revision,
+                "tag": "CHW-S-01",
+                "asset_type": "pipe_run",
+                "length_m": cfg.pipe_length_m,
+                "diameter_mm": cfg.pipe_diameter_mm,
+            }
+        )
+    schedule_rows = [
+        {
+            "sheet_id": "M-501",
+            "revision": cfg.design_revision,
+            "tag": "CHW-S-01",
+            "diameter_mm": (
+                cfg.schedule_pipe1_diameter_mm
+                if cfg.schedule_pipe1_diameter_mm is not None
+                else cfg.pipe_diameter_mm
+            ),
+            "service": "chilled_water_supply",
+        },
+        {
+            "sheet_id": "M-501",
+            "revision": cfg.design_revision,
+            "tag": "CHW-V-01",
+            "diameter_mm": cfg.pipe_diameter_mm,
+            "service": "isolation_valve",
+        },
+        {
+            "sheet_id": "M-501",
+            "revision": cfg.design_revision,
+            "tag": "PMP-01",
+            "service": "chilled_water_primary_pump",
+        },
+    ]
+    return (
+        {"project_id": cfg.project_id, "sheets": plan_items},
+        {"project_id": cfg.project_id, "schedule_rows": schedule_rows},
+    )
+
+
 def generate_mechanical_room(
     cfg: Optional[MechanicalRoomConfig] = None,
 ) -> Tuple[AuditInputBundle, ExpectedDefectManifest, np.ndarray]:
@@ -203,7 +250,6 @@ def generate_mechanical_room(
     ts_design = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
     ts_scan = datetime(2026, 12, 10, 14, 30, tzinfo=timezone.utc)
 
-    # Coordinate frames (world datum + site scan frame)
     frames = FrameRegistry(
         frames=[
             CoordinateFrame(frame_id="world", parent_frame_id=None, description="Project datum (m)"),
@@ -216,7 +262,6 @@ def generate_mechanical_room(
         ]
     )
 
-    # Evidence records
     ev_items: List[Evidence] = [
         Evidence(
             evidence_id="ev-plan-m101-revb",
@@ -298,7 +343,6 @@ def generate_mechanical_room(
     store = EvidenceStore(items=ev_items)
     levels = [LevelDef(level_id="L0", name="Mechanical Room Level 0", elevation_m=0.0, floor_to_floor_m=4.5)]
 
-    # Assets: Room, Slab, Pipe 1 (CHW-S-01), optional Pipe 2 (CHW-R-02), Valve (CHW-V-01), Pump (PMP-01)
     r_m = cfg.pipe_diameter_mm / 2000.0
     room_asset = DesignAsset(
         asset_id="asset-room-mech-01",
@@ -476,7 +520,6 @@ def generate_mechanical_room(
             )
         )
 
-    # Logical connectivity strictly separated from physical containment
     logical_conns = [
         LogicalConnection(
             connection_id="conn-pmp1-to-p1",
@@ -507,7 +550,6 @@ def generate_mechanical_room(
         logical_connections=logical_conns,
     )
 
-    # Observations & synthetic 3D LiDAR point cloud
     obs_graphs: List[ObservationGraph] = []
     cloud_chunks: List[np.ndarray] = []
 
@@ -570,14 +612,12 @@ def generate_mechanical_room(
             )
         )
 
-    # Sample slab floor points
     slab_x = rng.uniform(0.0, 12.0, size=300)
     slab_y = rng.uniform(0.0, 8.0, size=300)
     slab_z = rng.normal(0.0, cfg.sensor_noise_mm / 1000.0, size=300)
     cloud_chunks.append(np.column_stack([slab_x, slab_y, slab_z]))
     point_cloud_xyz = np.vstack(cloud_chunks)
 
-    # Submitted contractor BOQ
     true_pipe_total = cfg.pipe_length_m * (2 if cfg.include_second_pipe else 1)
     submitted_pipe_total = (
         cfg.submitted_pipe_boq_m
@@ -638,15 +678,17 @@ def generate_mechanical_room(
         rates=rates,
     )
 
-    # Independent expected defect manifest (NEVER passed to audit_engine)
+    # Independent Mode B + Mode C expected defect manifest (NEVER passed to audit_engine)
     expected: List[ExpectedDefect] = []
     if abs(submitted_pipe_total - true_pipe_total) > 0.01:
+        ev_refs = ["ev-plan-m101-revb", "ev-plan-m104-revb"] if cfg.duplicate_pipe1_across_two_sheets else ["ev-plan-m101-revb"]
         expected.append(
             ExpectedDefect(
                 rule_id="MODE_B_BOQ_QUANTITY_RECON",
                 asset_id="boq-line-chw-pipe",
                 expected_disposition="fail",
                 reason="Submitted pipe quantity disagrees with deduplicated design quantity",
+                evidence_ids=ev_refs,
             )
         )
     if (
@@ -659,8 +701,53 @@ def generate_mechanical_room(
                 asset_id="asset-pipe-chw-s-01",
                 expected_disposition="fail",
                 reason="Schedule and active plan disagree on pipe diameter",
+                evidence_ids=["ev-plan-m101-revb", "ev-sched-m501-revb"],
             )
         )
+
+    if cfg.include_observations:
+        disp1 = _independent_offset_disposition(
+            cfg.pipe1_lateral_offset_mm, cfg.pipe1_uncertainty_mm, cfg.allowed_lateral_offset_mm
+        )
+        if disp1 != "pass":
+            expected.append(
+                ExpectedDefect(
+                    rule_id="MODE_C_PIPE_LATERAL_OFFSET",
+                    asset_id="asset-pipe-chw-s-01",
+                    expected_disposition=disp1,  # type: ignore[arg-type]
+                    reason=f"Pipe 1 lateral offset {cfg.pipe1_lateral_offset_mm} ± {cfg.pipe1_uncertainty_mm} mm vs {cfg.allowed_lateral_offset_mm} mm limit",
+                    evidence_ids=["ev-lidar-epoch1"],
+                )
+            )
+        if cfg.include_second_pipe:
+            if (
+                cfg.pipe2_missing_frame
+                or cfg.pipe2_occlusion_ratio > 0.50
+                or cfg.pipe2_registration_residual_mm > 10.0
+            ):
+                expected.append(
+                    ExpectedDefect(
+                        rule_id="MODE_C_OBSERVABILITY_GATE",
+                        asset_id="asset-pipe-chw-r-02",
+                        expected_disposition="review",
+                        reason="Pipe 2 observation fails observability/registration/frame gate",
+                        evidence_ids=["ev-lidar-epoch1"],
+                    )
+                )
+            else:
+                disp2 = _independent_offset_disposition(
+                    cfg.pipe2_lateral_offset_mm, cfg.pipe2_uncertainty_mm, cfg.allowed_lateral_offset_mm
+                )
+                if disp2 != "pass":
+                    expected.append(
+                        ExpectedDefect(
+                            rule_id="MODE_C_PIPE_LATERAL_OFFSET",
+                            asset_id="asset-pipe-chw-r-02",
+                            expected_disposition=disp2,  # type: ignore[arg-type]
+                            reason=f"Pipe 2 lateral offset {cfg.pipe2_lateral_offset_mm} ± {cfg.pipe2_uncertainty_mm} mm vs {cfg.allowed_lateral_offset_mm} mm limit",
+                            evidence_ids=["ev-lidar-epoch1"],
+                        )
+                    )
 
     manifest = ExpectedDefectManifest(
         project_id=cfg.project_id,
