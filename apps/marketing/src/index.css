@@ -1,0 +1,149 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-obsidian: #0a0d12;
+  --color-graphite: #0f131a;
+  --color-panel: #121722;
+  --color-ink: #f3f5f8;
+  --color-slate: #8a94a6;
+  --color-dim: #5b6475;
+  --color-line: rgba(255, 255, 255, 0.06);
+  --color-line-strong: rgba(255, 255, 255, 0.12);
+
+  --color-pass: #10b981;
+  --color-review: #f59e0b;
+  --color-fail: #ef4444;
+  --color-cad: #38bdf8;
+
+  --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --animate-dash: dash 1.6s linear infinite;
+  --animate-blink: blink 1.4s steps(2, start) infinite;
+
+  @keyframes dash {
+    to {
+      stroke-dashoffset: -16;
+    }
+  }
+  @keyframes blink {
+    to {
+      visibility: hidden;
+    }
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 72px;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-obsidian text-ink font-sans antialiased;
+    font-feature-settings: 'cv11', 'ss01', 'ss03';
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: rgba(56, 189, 248, 0.3);
+    color: #fff;
+  }
+  :focus-visible {
+    outline: 1px solid var(--color-cad);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+    }
+  }
+}
+
+@layer components {
+  /* Architectural drafting grid: 24px minor / 120px major hairlines */
+  .bg-drafting {
+    background-color: var(--color-obsidian);
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.055) 1px, transparent 1px),
+      linear-gradient(rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+    background-size:
+      120px 120px,
+      120px 120px,
+      24px 24px,
+      24px 24px;
+    background-position: -1px -1px;
+  }
+
+  /* Panel with CAD corner ticks */
+  .panel {
+    position: relative;
+    background: var(--color-graphite);
+    border: 1px solid var(--color-line-strong);
+  }
+  .ticks::before,
+  .ticks::after {
+    content: '';
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    pointer-events: none;
+    border-color: rgba(243, 245, 248, 0.55);
+  }
+  .ticks::before {
+    top: -1px;
+    left: -1px;
+    border-top: 1px solid;
+    border-left: 1px solid;
+  }
+  .ticks::after {
+    bottom: -1px;
+    right: -1px;
+    border-bottom: 1px solid;
+    border-right: 1px solid;
+  }
+
+  .eyebrow {
+    @apply font-mono text-[11px] tracking-[0.14em] uppercase text-slate;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 h-11 px-5 text-sm font-medium bg-ink text-obsidian
+      transition-colors hover:bg-white focus-visible:outline-offset-4 cursor-pointer;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 h-11 px-5 text-sm font-medium text-ink border
+      border-line-strong bg-transparent transition-colors hover:border-ink/40 hover:bg-white/[0.03] cursor-pointer;
+  }
+
+  .field {
+    @apply w-full h-10 px-3 bg-obsidian border border-line-strong text-sm text-ink placeholder:text-dim
+      transition-colors focus:border-cad focus:outline-none;
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Hero callout placement overrides (unlayered so they win over utilities) */
+.pin-flip .pin-label {
+  left: auto;
+  right: 0;
+}
+.pin-below .pin-leader {
+  bottom: auto;
+  top: 0;
+}
+.pin-below .pin-label {
+  bottom: auto;
+  top: 1.75rem;
+}
