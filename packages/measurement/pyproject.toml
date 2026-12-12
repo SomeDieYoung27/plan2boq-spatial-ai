@@ -1,0 +1,6 @@
+[project]
+name = "measurement"
+version = "0.1.0"
+description = "Deterministic, source-agnostic quantity measurement engine (IS 1200 & extensible international standards, recipes, Decimal rounding, traceability)"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.0"]

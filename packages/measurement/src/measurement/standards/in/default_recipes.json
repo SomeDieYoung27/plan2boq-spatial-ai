@@ -1,0 +1,1125 @@
+{
+  "version": 7,
+  "note": "System recipes. Descriptions are short-form; edit them to your rate library's wording.",
+  "recipes": [
+    {
+      "name": "Brick wall 230 mm",
+      "note": "One brick and above, in m3 (IS 1200 Part 3): 230, 345, 460 and old 400 walls alike",
+      "element_type": "wall",
+      "match": {"spec.material": "brick", "props.thickness": {"between": [0.18, 0.75]}},
+      "lines": [
+        {
+          "work_item_key": "masonry.brick.full.cm16",
+          "description": "Brick work with common burnt clay bricks in superstructure, in cement mortar 1:6 (1 cement : 6 coarse sand)",
+          "unit": "m3", "section": "Masonry", "trade": "brickwork", "measure": "wall.volume"
+        },
+        {
+          "work_item_key": "plaster.internal.12mm.cm16",
+          "description": "12 mm cement plaster on internal wall surfaces in cement mortar 1:6 (1 cement : 6 fine sand)",
+          "unit": "m2", "section": "Plastering", "trade": "plaster", "measure": "wall.face_area",
+          "params": {"faces": "internal"}
+        },
+        {
+          "work_item_key": "plaster.external.18mm.cm14",
+          "description": "18 mm cement plaster on external wall surfaces in cement mortar 1:4 (1 cement : 4 coarse sand)",
+          "unit": "m2", "section": "Plastering", "trade": "plaster", "measure": "wall.face_area",
+          "params": {"faces": "external"}
+        },
+        {
+          "work_item_key": "paint.exterior.acrylic",
+          "description": "Exterior painting with acrylic smooth exterior paint, two or more coats on new work over a coat of primer",
+          "unit": "m2", "section": "Painting", "trade": "painting", "measure": "wall.face_area",
+          "params": {"faces": "external"}
+        }
+      ]
+    },
+    {
+      "name": "Half brick wall 115 mm",
+      "element_type": "wall",
+      "match": {"spec.material": "brick", "props.thickness": {"between": [0.09, 0.13]}},
+      "lines": [
+        {
+          "work_item_key": "masonry.brick.half.cm14",
+          "description": "Half brick masonry with common burnt clay bricks in superstructure, in cement mortar 1:4 (1 cement : 4 coarse sand)",
+          "unit": "m2", "section": "Masonry", "trade": "brickwork", "measure": "wall.area"
+        },
+        {
+          "work_item_key": "plaster.internal.12mm.cm16",
+          "description": "12 mm cement plaster on internal wall surfaces in cement mortar 1:6 (1 cement : 6 fine sand)",
+          "unit": "m2", "section": "Plastering", "trade": "plaster", "measure": "wall.face_area",
+          "params": {"faces": "internal"}
+        },
+        {
+          "work_item_key": "plaster.external.18mm.cm14",
+          "description": "18 mm cement plaster on external wall surfaces in cement mortar 1:4 (1 cement : 4 coarse sand)",
+          "unit": "m2", "section": "Plastering", "trade": "plaster", "measure": "wall.face_area",
+          "params": {"faces": "external"}
+        },
+        {
+          "work_item_key": "paint.exterior.acrylic",
+          "description": "Exterior painting with acrylic smooth exterior paint, two or more coats on new work over a coat of primer",
+          "unit": "m2", "section": "Painting", "trade": "painting", "measure": "wall.face_area",
+          "params": {"faces": "external"}
+        }
+      ]
+    },
+    {
+      "name": "AAC block wall",
+      "element_type": "wall",
+      "match": {"spec.material": "aac_block"},
+      "lines": [
+        {
+          "work_item_key": "masonry.aac.cm16",
+          "description": "Autoclaved aerated concrete (AAC) block masonry in superstructure, in cement mortar 1:6 or approved block-jointing adhesive",
+          "unit": "m3", "section": "Masonry", "trade": "brickwork", "measure": "wall.volume"
+        },
+        {
+          "work_item_key": "plaster.internal.12mm.cm16",
+          "description": "12 mm cement plaster on internal wall surfaces in cement mortar 1:6 (1 cement : 6 fine sand)",
+          "unit": "m2", "section": "Plastering", "trade": "plaster", "measure": "wall.face_area",
+          "params": {"faces": "internal"}
+        },
+        {
+          "work_item_key": "plaster.external.18mm.cm14",
+          "description": "18 mm cement plaster on external wall surfaces in cement mortar 1:4 (1 cement : 4 coarse sand)",
+          "unit": "m2", "section": "Plastering", "trade": "plaster", "measure": "wall.face_area",
+          "params": {"faces": "external"}
+        },
+        {
+          "work_item_key": "paint.exterior.acrylic",
+          "description": "Exterior painting with acrylic smooth exterior paint, two or more coats on new work over a coat of primer",
+          "unit": "m2", "section": "Painting", "trade": "painting", "measure": "wall.face_area",
+          "params": {"faces": "external"}
+        }
+      ]
+    },
+    {
+      "name": "Septic tank walls (measured with the tank)",
+      "note": "Walls round a room labelled septic tank or soak pit are the tank's: its recipe measures them",
+      "element_type": "wall",
+      "priority": 10,
+      "match": {"spec.material": "tank_wall"},
+      "lines": []
+    },
+    {
+      "name": "Room finishes",
+      "element_type": "room",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "flooring.vitrified",
+          "description": "Vitrified tile flooring, 600 x 600 mm, 8-10 mm thick, on 20 mm thick cement mortar 1:4 (1 cement : 4 coarse sand) bed, jointed with grey cement slurry and matching pigment",
+          "unit": "m2", "section": "Flooring", "trade": "flooring", "measure": "room.floor_area",
+          "when": {"spec.attrs.floor": "vitrified"}
+        },
+        {
+          "work_item_key": "flooring.ceramic.antiskid",
+          "description": "Anti-skid ceramic tile flooring, 300 x 300 mm, on 20 mm thick cement mortar 1:4 (1 cement : 4 coarse sand) bed, jointed with grey cement slurry and matching pigment",
+          "unit": "m2", "section": "Flooring", "trade": "flooring", "measure": "room.floor_area",
+          "when": {"spec.attrs.floor": "anti_skid"}
+        },
+        {
+          "work_item_key": "skirting.vitrified",
+          "description": "Vitrified tile skirting, 100 mm high, on 12 mm thick cement mortar 1:3 (1 cement : 3 coarse sand), jointed with grey cement slurry and matching pigment",
+          "unit": "m", "section": "Skirting", "trade": "skirting", "measure": "room.skirting",
+          "when": {"spec.attrs.skirting": true, "spec.attrs.floor": "vitrified"}
+        },
+        {
+          "work_item_key": "skirting.ceramic",
+          "description": "Ceramic tile skirting, 100 mm high, on 12 mm thick cement mortar 1:3 (1 cement : 3 coarse sand), jointed with grey cement slurry and matching pigment",
+          "unit": "m", "section": "Skirting", "trade": "skirting", "measure": "room.skirting",
+          "when": {"spec.attrs.skirting": true, "spec.attrs.floor": {"ne": "vitrified"}}
+        },
+        {
+          "work_item_key": "dado.ceramic.glazed",
+          "description": "Glazed ceramic wall tile dado, on 12 mm thick cement mortar 1:3 (1 cement : 3 coarse sand), jointed with white cement slurry and matching pigment",
+          "unit": "m2", "section": "Dado", "trade": "dado", "measure": "room.dado_area",
+          "when": {"spec.attrs.dado_to": {"gt": 0}}
+        },
+        {
+          "work_item_key": "plaster.ceiling.6mm.cm13",
+          "description": "6 mm cement plaster on ceiling in cement mortar 1:3 (1 cement : 3 fine sand)",
+          "unit": "m2", "section": "Plastering", "trade": "ceiling", "measure": "room.ceiling_area",
+          "when": {"spec.attrs.ceiling": true, "spec.attrs.false_ceiling": false}
+        },
+        {
+          "work_item_key": "paint.interior.emulsion",
+          "description": "Painting interior walls with acrylic emulsion paint, two or more coats on new work over a coat of primer and wall putty",
+          "unit": "m2", "section": "Painting", "trade": "painting", "measure": "room.wall_paint",
+          "when": {"spec.attrs.wall_paint": "interior"}
+        },
+        {
+          "work_item_key": "paint.ceiling.emulsion",
+          "description": "Painting ceilings with acrylic emulsion paint, two or more coats on new work over a coat of primer and wall putty",
+          "unit": "m2", "section": "Painting", "trade": "ceiling", "measure": "room.ceiling_area",
+          "when": {"spec.attrs.ceiling": true, "spec.attrs.false_ceiling": false}
+        },
+        {
+          "work_item_key": "false_ceiling.gypsum",
+          "description": "False ceiling of 12.5 mm gypsum board on GI framework, including jointing and finishing",
+          "unit": "m2", "section": "False Ceiling", "trade": "ceiling", "measure": "room.ceiling_area",
+          "when": {"spec.attrs.false_ceiling": true}
+        },
+        {
+          "work_item_key": "plumbing.wc",
+          "description": "Providing and fixing white vitreous china European water closet with seat and cover, low-level flushing cistern with fittings, flush pipe and connections",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "wc"
+          }
+        },
+        {
+          "work_item_key": "plumbing.basin",
+          "description": "Providing and fixing white vitreous china wash basin, 550 x 400 mm, with CP pillar tap, waste coupling, bottle trap and brackets",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "basin"
+          }
+        },
+        {
+          "work_item_key": "plumbing.sink",
+          "description": "Providing and fixing stainless steel kitchen sink with drain board, with CP sink cock, waste coupling and trap",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "sink"
+          }
+        },
+        {
+          "work_item_key": "plumbing.wall_mixer",
+          "description": "Providing and fixing CP brass wall mixer with overhead shower and arm",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "wall_mixer"
+          }
+        },
+        {
+          "work_item_key": "plumbing.shower",
+          "description": "Providing and fixing CP brass overhead shower with arm and stop cock",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "shower"
+          }
+        },
+        {
+          "work_item_key": "plumbing.health_faucet",
+          "description": "Providing and fixing health faucet with flexible tube, hook and CP angle valve",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "health_faucet"
+          }
+        },
+        {
+          "work_item_key": "plumbing.tap",
+          "description": "Providing and fixing CP brass bib tap, 15 mm",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "tap"
+          }
+        },
+        {
+          "work_item_key": "plumbing.floor_trap",
+          "description": "Providing and fixing floor trap (nahani trap), 100 mm, with SS grating, including cutting and making good",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "floor_trap"
+          }
+        },
+        {
+          "work_item_key": "plumbing.geyser",
+          "description": "Fixing electric water heater (geyser, supplied by the owner) with CP angle valves and connections",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.plumbing_count",
+          "params": {
+            "kind": "geyser"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.cold_water",
+          "description": "Providing and fixing CPVC pipe, 20 mm (SDR 11), for cold water, concealed in walls and floors, including fittings, cutting chases and making good",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.pipe_length",
+          "params": {
+            "pipe": "cold_water"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.hot_water",
+          "description": "Providing and fixing CPVC pipe, 20 mm (SDR 11), for hot water, concealed in walls and floors, including fittings, cutting chases and making good",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.pipe_length",
+          "params": {
+            "pipe": "hot_water"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.waste",
+          "description": "Providing and fixing PVC (SWR) waste pipe, 50 mm (40 mm for sinks), including fittings",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.pipe_length",
+          "params": {
+            "pipe": "waste"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.soil",
+          "description": "Providing and fixing PVC (SWR) soil pipe, 110 mm, including fittings",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "room.pipe_length",
+          "params": {
+            "pipe": "soil"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Door",
+      "element_type": "door",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.lintel.rcc",
+          "description": "RCC lintel over openings, M20 (1:1.5:3), excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "lintel", "measure": "opening.lintel"
+        },
+        {
+          "work_item_key": "doors.shutter",
+          "description": "Providing and fixing door shutters with fittings, as per schedule",
+          "unit": "m2", "section": "Doors & Windows", "trade": "doors_windows", "measure": "opening.area",
+          "split_by": "spec.material"
+        },
+        {
+          "work_item_key": "doors.frame",
+          "description": "Providing and fixing door frames (chowkhat), as per schedule",
+          "unit": "m", "section": "Doors & Windows", "trade": "doors_windows", "measure": "opening.frame_length",
+          "params": {"shape": "door"}
+        },
+        {
+          "work_item_key": "doors.count",
+          "description": "Door, as per schedule",
+          "unit": "nos", "section": "Doors & Windows", "trade": "doors_windows", "measure": "element.count",
+          "split_by": "props.mark"
+        }
+      ]
+    },
+    {
+      "name": "Window",
+      "element_type": "window",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.lintel.rcc",
+          "description": "RCC lintel over openings, M20 (1:1.5:3), excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "lintel", "measure": "opening.lintel"
+        },
+        {
+          "work_item_key": "concrete.sunshade.rcc",
+          "description": "RCC sunshade (chajja) over windows, M20 (1:1.5:3), excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "sunshade", "measure": "opening.sunshade",
+          "when": {"spec.attrs.sunshade": true}
+        },
+        {
+          "work_item_key": "windows.unit",
+          "description": "Providing and fixing windows with glazing and fittings, as per schedule",
+          "unit": "m2", "section": "Doors & Windows", "trade": "doors_windows", "measure": "opening.area",
+          "split_by": "spec.material"
+        },
+        {
+          "work_item_key": "windows.frame",
+          "description": "Providing and fixing window frames, as per schedule",
+          "unit": "m", "section": "Doors & Windows", "trade": "doors_windows", "measure": "opening.frame_length",
+          "params": {"shape": "window"}
+        },
+        {
+          "work_item_key": "windows.count",
+          "description": "Window, as per schedule",
+          "unit": "nos", "section": "Doors & Windows", "trade": "doors_windows", "measure": "element.count",
+          "split_by": "props.mark"
+        }
+      ]
+    },
+    {
+      "name": "Opening (no shutter)",
+      "element_type": "opening",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.lintel.rcc",
+          "description": "RCC lintel over openings, M20 (1:1.5:3), excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "lintel", "measure": "opening.lintel"
+        }
+      ]
+    },
+    {
+      "name": "RCC column",
+      "element_type": "column",
+      "match": {"props.height": {"exists": true}},
+      "lines": [
+        {
+          "work_item_key": "concrete.rcc.column",
+          "description": "Reinforced cement concrete in columns, pillars and piers, excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "column.volume",
+          "when": {"props.role": {"ne": "pedestal"}}, "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "concrete.rcc.pedestal",
+          "description": "Reinforced cement concrete in column pedestals up to plinth level, excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "column.volume",
+          "when": {"props.role": "pedestal"}, "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "formwork.column",
+          "description": "Centering and shuttering including strutting, propping etc. and removal of form, for columns, pillars, piers and pedestals",
+          "unit": "m2", "section": "Formwork", "trade": "formwork", "measure": "column.formwork"
+        },
+        {
+          "work_item_key": "steel.reinforcement",
+          "description": "Steel reinforcement for RCC work including straightening, cutting, bending, placing in position and binding, TMT bars (estimated in kg per m3 of concrete until a bar bending schedule is read)",
+          "unit": "kg", "section": "Reinforcement", "trade": "steel", "measure": "rcc.steel"
+        }
+      ]
+    },
+    {
+      "name": "RCC beam",
+      "element_type": "beam",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.rcc.beam",
+          "description": "Reinforced cement concrete in beams, below the slab, excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "beam.volume",
+          "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "formwork.beam",
+          "description": "Centering and shuttering including strutting, propping etc. and removal of form, for beams, plinth beams and tie beams",
+          "unit": "m2", "section": "Formwork", "trade": "formwork", "measure": "beam.formwork"
+        },
+        {
+          "work_item_key": "steel.reinforcement",
+          "description": "Steel reinforcement for RCC work including straightening, cutting, bending, placing in position and binding, TMT bars (estimated in kg per m3 of concrete until a bar bending schedule is read)",
+          "unit": "kg", "section": "Reinforcement", "trade": "steel", "measure": "rcc.steel"
+        }
+      ]
+    },
+    {
+      "name": "Plinth / tie beam",
+      "element_type": "beam",
+      "match": {"props.role": {"in": ["plinth_beam", "tie_beam"]}},
+      "priority": 10,
+      "lines": [
+        {
+          "work_item_key": "concrete.rcc.plinth_beam",
+          "description": "Reinforced cement concrete in plinth and tie beams, excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "beam.volume",
+          "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "formwork.beam",
+          "description": "Centering and shuttering including strutting, propping etc. and removal of form, for beams, plinth beams and tie beams",
+          "unit": "m2", "section": "Formwork", "trade": "formwork", "measure": "beam.formwork",
+          "params": {"soffit": false}
+        },
+        {
+          "work_item_key": "steel.reinforcement",
+          "description": "Steel reinforcement for RCC work including straightening, cutting, bending, placing in position and binding, TMT bars (estimated in kg per m3 of concrete until a bar bending schedule is read)",
+          "unit": "kg", "section": "Reinforcement", "trade": "steel", "measure": "rcc.steel"
+        }
+      ]
+    },
+    {
+      "name": "RCC slab",
+      "element_type": "slab",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.rcc.slab",
+          "description": "Reinforced cement concrete in suspended floor and roof slabs, including over beams, excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "slab.volume",
+          "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "formwork.slab",
+          "description": "Centering and shuttering including strutting, propping etc. and removal of form, for suspended floors, roofs, landings and balconies",
+          "unit": "m2", "section": "Formwork", "trade": "formwork", "measure": "slab.formwork"
+        },
+        {
+          "work_item_key": "steel.reinforcement",
+          "description": "Steel reinforcement for RCC work including straightening, cutting, bending, placing in position and binding, TMT bars (estimated in kg per m3 of concrete until a bar bending schedule is read)",
+          "unit": "kg", "section": "Reinforcement", "trade": "steel", "measure": "rcc.steel"
+        }
+      ]
+    },
+    {
+      "name": "RCC stair",
+      "element_type": "stair",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.rcc.stair",
+          "description": "Reinforced cement concrete in stair flights (waist slab and steps), excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "stair.volume",
+          "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "formwork.stair",
+          "description": "Centering and shuttering including strutting, propping etc. and removal of form, for stair flights (soffit and risers)",
+          "unit": "m2", "section": "Formwork", "trade": "formwork", "measure": "stair.formwork"
+        },
+        {
+          "work_item_key": "steel.reinforcement",
+          "description": "Steel reinforcement for RCC work including straightening, cutting, bending, placing in position and binding, TMT bars (estimated in kg per m3 of concrete until a bar bending schedule is read)",
+          "unit": "kg", "section": "Reinforcement", "trade": "steel", "measure": "rcc.steel"
+        }
+      ]
+    },
+    {
+      "name": "RCC footing",
+      "element_type": "footing",
+      "match": {},
+      "lines": [
+        {
+          "work_item_key": "concrete.pcc.footing_bed",
+          "description": "Plain cement concrete 1:4:8 (1 cement : 4 coarse sand : 8 graded stone aggregate 40 mm nominal size) in bed under footings",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "pcc.volume"
+        },
+        {
+          "work_item_key": "concrete.rcc.footing",
+          "description": "Reinforced cement concrete in foundations, footings and bases of columns, excluding reinforcement and centering/shuttering",
+          "unit": "m3", "section": "Concrete", "trade": "concrete", "measure": "footing.volume",
+          "split_by": "props.grade"
+        },
+        {
+          "work_item_key": "formwork.footing",
+          "description": "Centering and shuttering including strutting, propping etc. and removal of form, for foundations, footings and bases of columns",
+          "unit": "m2", "section": "Formwork", "trade": "formwork", "measure": "footing.formwork"
+        },
+        {
+          "work_item_key": "steel.reinforcement",
+          "description": "Steel reinforcement for RCC work including straightening, cutting, bending, placing in position and binding, TMT bars (estimated in kg per m3 of concrete until a bar bending schedule is read)",
+          "unit": "kg", "section": "Reinforcement", "trade": "steel", "measure": "rcc.steel"
+        }
+      ]
+    },
+    {
+      "name": "Electrical points",
+      "note": "One point of wiring per light, fan, socket ... on the drawing; points of a switch board that has a schedule row are counted from the row instead (electrical rule)",
+      "element_type": "fixture",
+      "match": {
+        "props.system": "electrical"
+      },
+      "lines": [
+        {
+          "work_item_key": "electrical.point.light",
+          "description": "Wiring for light point / fan point / exhaust fan point / call bell point with 1.5 sq mm FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit, with modular switch, plate, box and earthing the point with 1.5 sq mm cable",
+          "unit": "point",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.point",
+          "params": {
+            "category": "light"
+          }
+        },
+        {
+          "work_item_key": "electrical.point.socket",
+          "description": "Wiring for 6 A socket outlet point with 2 x 2.5 sq mm + 1 x 1.5 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit, with 6 A modular socket and switch on the switch board",
+          "unit": "point",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.point",
+          "params": {
+            "category": "socket_5a"
+          }
+        },
+        {
+          "work_item_key": "electrical.point.power",
+          "description": "Wiring for 16 A power point (sockets, AC, geyser, pump) with 2 x 4 sq mm + 1 x 2.5 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit, with 16 A modular socket and switch",
+          "unit": "point",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.point",
+          "params": {
+            "category": "power_15a"
+          }
+        },
+        {
+          "work_item_key": "electrical.fan.supply",
+          "description": "Supplying and fixing ceiling fan, 1200 mm sweep, with regulator, including wiring the down rod",
+          "unit": "nos",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "fan",
+            "spec.attrs.supply": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "Switch board",
+      "note": "The board in nos by module size, and its points from its schedule row",
+      "element_type": "fixture",
+      "priority": 10,
+      "match": {
+        "props.system": "electrical",
+        "props.kind": {
+          "in": [
+            "switch_board",
+            "board_15a"
+          ]
+        }
+      },
+      "lines": [
+        {
+          "work_item_key": "electrical.point.light",
+          "description": "Wiring for light point / fan point / exhaust fan point / call bell point with 1.5 sq mm FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit, with modular switch, plate, box and earthing the point with 1.5 sq mm cable",
+          "unit": "point",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.board_points",
+          "params": {
+            "category": "light"
+          }
+        },
+        {
+          "work_item_key": "electrical.point.socket",
+          "description": "Wiring for 6 A socket outlet point with 2 x 2.5 sq mm + 1 x 1.5 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit, with 6 A modular socket and switch on the switch board",
+          "unit": "point",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.board_points",
+          "params": {
+            "category": "socket_5a"
+          }
+        },
+        {
+          "work_item_key": "electrical.point.power",
+          "description": "Wiring for 16 A power point (sockets, AC, geyser, pump) with 2 x 4 sq mm + 1 x 2.5 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit, with 16 A modular socket and switch",
+          "unit": "point",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.board_points",
+          "params": {
+            "category": "power_15a"
+          }
+        },
+        {
+          "work_item_key": "electrical.board",
+          "description": "Supplying and fixing modular switch box (GI, recessed) with cover plate, size in modules",
+          "unit": "nos",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.board",
+          "split_by": "props.modules"
+        }
+      ]
+    },
+    {
+      "name": "Distribution board",
+      "element_type": "fixture",
+      "priority": 10,
+      "match": {
+        "props.system": "electrical",
+        "props.kind": "db"
+      },
+      "lines": [
+        {
+          "work_item_key": "electrical.db",
+          "description": "Supplying and fixing SPN distribution board, double door, with MCBs and RCCB as required, ways",
+          "unit": "nos",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "element.count",
+          "split_by": "props.ways"
+        }
+      ]
+    },
+    {
+      "name": "Junction box, meter (not measured)",
+      "note": "Junction boxes are part of the wiring; the meter is the supply company's",
+      "element_type": "fixture",
+      "priority": 10,
+      "match": {
+        "props.system": "electrical",
+        "props.kind": {
+          "in": [
+            "jb",
+            "meter"
+          ]
+        }
+      },
+      "lines": []
+    },
+    {
+      "name": "Electrical runs",
+      "note": "Circuit and main wiring in m along the runs (plan length plus drops); switch board to point runs are inside point wiring (electrical rule)",
+      "element_type": "run",
+      "match": {
+        "props.system": "electrical"
+      },
+      "lines": [
+        {
+          "work_item_key": "electrical.circuit.lighting",
+          "description": "Wiring for circuit / submain with 2 x 2.5 sq mm + 1 x 1.5 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit (DB to junction boxes)",
+          "unit": "m",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.run_length",
+          "params": {
+            "circuit": "circuit"
+          }
+        },
+        {
+          "work_item_key": "electrical.circuit.power",
+          "description": "Wiring for circuit / submain with 2 x 4 sq mm + 1 x 2.5 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit (DB to 16 A sockets)",
+          "unit": "m",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.run_length",
+          "params": {
+            "circuit": "power"
+          }
+        },
+        {
+          "work_item_key": "electrical.main",
+          "description": "Wiring for main with 2 x 6 sq mm + 1 x 4 sq mm earth FR PVC insulated copper conductor single core cable in surface / recessed PVC conduit (meter to DB)",
+          "unit": "m",
+          "section": "Electrical",
+          "trade": "electrical",
+          "measure": "mep.run_length",
+          "params": {
+            "circuit": "main"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Plumbing fittings",
+      "note": "Sanitary fittings drawn on a plan, in nos, with the pipe allowance per fitting unless the level's layout draws that pipe (plumbing rule)",
+      "element_type": "fixture",
+      "match": {
+        "props.system": "plumbing"
+      },
+      "lines": [
+        {
+          "work_item_key": "plumbing.wc",
+          "description": "Providing and fixing white vitreous china European water closet with seat and cover, low-level flushing cistern with fittings, flush pipe and connections",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "wc"
+          }
+        },
+        {
+          "work_item_key": "plumbing.basin",
+          "description": "Providing and fixing white vitreous china wash basin, 550 x 400 mm, with CP pillar tap, waste coupling, bottle trap and brackets",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "basin"
+          }
+        },
+        {
+          "work_item_key": "plumbing.sink",
+          "description": "Providing and fixing stainless steel kitchen sink with drain board, with CP sink cock, waste coupling and trap",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "sink"
+          }
+        },
+        {
+          "work_item_key": "plumbing.wall_mixer",
+          "description": "Providing and fixing CP brass wall mixer with overhead shower and arm",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "wall_mixer"
+          }
+        },
+        {
+          "work_item_key": "plumbing.shower",
+          "description": "Providing and fixing CP brass overhead shower with arm and stop cock",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "shower"
+          }
+        },
+        {
+          "work_item_key": "plumbing.health_faucet",
+          "description": "Providing and fixing health faucet with flexible tube, hook and CP angle valve",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "health_faucet"
+          }
+        },
+        {
+          "work_item_key": "plumbing.tap",
+          "description": "Providing and fixing CP brass bib tap, 15 mm",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "tap"
+          }
+        },
+        {
+          "work_item_key": "plumbing.floor_trap",
+          "description": "Providing and fixing floor trap (nahani trap), 100 mm, with SS grating, including cutting and making good",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "floor_trap"
+          }
+        },
+        {
+          "work_item_key": "plumbing.geyser",
+          "description": "Fixing electric water heater (geyser, supplied by the owner) with CP angle valves and connections",
+          "unit": "nos",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "element.count",
+          "when": {
+            "props.kind": "geyser"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.cold_water",
+          "description": "Providing and fixing CPVC pipe, 20 mm (SDR 11), for cold water, concealed in walls and floors, including fittings, cutting chases and making good",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_allowance",
+          "params": {
+            "pipe": "cold_water"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.hot_water",
+          "description": "Providing and fixing CPVC pipe, 20 mm (SDR 11), for hot water, concealed in walls and floors, including fittings, cutting chases and making good",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_allowance",
+          "params": {
+            "pipe": "hot_water"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.waste",
+          "description": "Providing and fixing PVC (SWR) waste pipe, 50 mm (40 mm for sinks), including fittings",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_allowance",
+          "params": {
+            "pipe": "waste"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.soil",
+          "description": "Providing and fixing PVC (SWR) soil pipe, 110 mm, including fittings",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_allowance",
+          "params": {
+            "pipe": "soil"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Plumbing pipes",
+      "note": "Pipes drawn on a layout, in m along the run plus its vertical length",
+      "element_type": "run",
+      "match": {
+        "props.system": "plumbing"
+      },
+      "lines": [
+        {
+          "work_item_key": "plumbing.pipe.cold_water",
+          "description": "Providing and fixing CPVC pipe, 20 mm (SDR 11), for cold water, concealed in walls and floors, including fittings, cutting chases and making good",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_length",
+          "params": {
+            "pipe": "cold_water"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.hot_water",
+          "description": "Providing and fixing CPVC pipe, 20 mm (SDR 11), for hot water, concealed in walls and floors, including fittings, cutting chases and making good",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_length",
+          "params": {
+            "pipe": "hot_water"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.waste",
+          "description": "Providing and fixing PVC (SWR) waste pipe, 50 mm (40 mm for sinks), including fittings",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_length",
+          "params": {
+            "pipe": "waste"
+          }
+        },
+        {
+          "work_item_key": "plumbing.pipe.soil",
+          "description": "Providing and fixing PVC (SWR) soil pipe, 110 mm, including fittings",
+          "unit": "m",
+          "section": "Plumbing",
+          "trade": "plumbing",
+          "measure": "plumbing.pipe_length",
+          "params": {
+            "pipe": "soil"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Plumbing typical detail (counted through rooms)",
+      "note": "Fittings and pipes on a typical toilet or kitchen detail give every room of that type its kit and pipe lengths (room recipe); they aren't counted themselves",
+      "element_type": "fixture",
+      "priority": 20,
+      "match": {
+        "props.typical": {
+          "exists": true
+        }
+      },
+      "lines": []
+    },
+    {
+      "name": "Plumbing typical detail pipes (counted through rooms)",
+      "element_type": "run",
+      "priority": 20,
+      "match": {
+        "props.typical": {
+          "exists": true
+        }
+      },
+      "lines": []
+    },
+    {
+      "name": "Septic tank",
+      "note": "A brick septic tank on a PCC base with an RCC cover (sizes inside the walls)",
+      "element_type": "tank",
+      "match": {
+        "props.kind": "septic_tank"
+      },
+      "lines": [
+        {
+          "work_item_key": "septic.excavation",
+          "description": "Earth work in excavation in all kinds of soil for the septic tank and soak pit, including disposal of the excavated earth within 50 m",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "earthwork",
+          "measure": "tank.excavation"
+        },
+        {
+          "work_item_key": "septic.pcc",
+          "description": "Plain cement concrete 1:4:8 (1 cement : 4 coarse sand : 8 graded stone aggregate 40 mm nominal size) in the base",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "concrete",
+          "measure": "tank.base"
+        },
+        {
+          "work_item_key": "septic.brickwork",
+          "description": "Brickwork with common burnt clay bricks in cement mortar 1:4 (1 cement : 4 coarse sand) in the walls of the septic tank and soak pit",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "brickwork",
+          "measure": "tank.brickwork"
+        },
+        {
+          "work_item_key": "septic.plaster",
+          "description": "12 mm cement plaster in cement mortar 1:3 (1 cement : 3 coarse sand) with a waterproofing compound, inside the septic tank",
+          "unit": "m2",
+          "section": "Septic Tank",
+          "trade": "plaster",
+          "measure": "tank.plaster"
+        },
+        {
+          "work_item_key": "septic.cover.rcc",
+          "description": "Reinforced cement concrete M20 in the cover slab, excluding reinforcement",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "concrete",
+          "measure": "tank.cover"
+        },
+        {
+          "work_item_key": "septic.cover.formwork",
+          "description": "Centering and shuttering for the cover slab, including strutting and removal",
+          "unit": "m2",
+          "section": "Septic Tank",
+          "trade": "formwork",
+          "measure": "tank.cover_formwork"
+        },
+        {
+          "work_item_key": "septic.cover.steel",
+          "description": "Steel reinforcement in the cover slab, TMT bars (estimated in kg per m3 of concrete)",
+          "unit": "kg",
+          "section": "Septic Tank",
+          "trade": "steel",
+          "measure": "tank.cover_steel"
+        },
+        {
+          "work_item_key": "septic.manhole",
+          "description": "Providing and fixing manhole cover with frame, 500 x 500 mm (light duty)",
+          "unit": "nos",
+          "section": "Septic Tank",
+          "trade": "plumbing",
+          "measure": "tank.manholes"
+        }
+      ]
+    },
+    {
+      "name": "Soak pit",
+      "note": "A brick soak pit, its lower walls in honeycomb brickwork, filled with stone",
+      "element_type": "tank",
+      "match": {
+        "props.kind": "soak_pit"
+      },
+      "lines": [
+        {
+          "work_item_key": "septic.excavation",
+          "description": "Earth work in excavation in all kinds of soil for the septic tank and soak pit, including disposal of the excavated earth within 50 m",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "earthwork",
+          "measure": "tank.excavation"
+        },
+        {
+          "work_item_key": "septic.pcc",
+          "description": "Plain cement concrete 1:4:8 (1 cement : 4 coarse sand : 8 graded stone aggregate 40 mm nominal size) in the base",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "concrete",
+          "measure": "tank.base"
+        },
+        {
+          "work_item_key": "septic.brickwork",
+          "description": "Brickwork with common burnt clay bricks in cement mortar 1:4 (1 cement : 4 coarse sand) in the walls of the septic tank and soak pit",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "brickwork",
+          "measure": "tank.brickwork"
+        },
+        {
+          "work_item_key": "septic.honeycomb",
+          "description": "Honeycomb brickwork with common burnt clay bricks in cement mortar 1:4 in the soak pit's walls",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "brickwork",
+          "measure": "tank.honeycomb"
+        },
+        {
+          "work_item_key": "septic.filling",
+          "description": "Filling the soak pit with brick bats / stone aggregate 40 to 80 mm",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "earthwork",
+          "measure": "tank.filling"
+        },
+        {
+          "work_item_key": "septic.cover.rcc",
+          "description": "Reinforced cement concrete M20 in the cover slab, excluding reinforcement",
+          "unit": "m3",
+          "section": "Septic Tank",
+          "trade": "concrete",
+          "measure": "tank.cover"
+        },
+        {
+          "work_item_key": "septic.cover.formwork",
+          "description": "Centering and shuttering for the cover slab, including strutting and removal",
+          "unit": "m2",
+          "section": "Septic Tank",
+          "trade": "formwork",
+          "measure": "tank.cover_formwork"
+        },
+        {
+          "work_item_key": "septic.cover.steel",
+          "description": "Steel reinforcement in the cover slab, TMT bars (estimated in kg per m3 of concrete)",
+          "unit": "kg",
+          "section": "Septic Tank",
+          "trade": "steel",
+          "measure": "tank.cover_steel"
+        },
+        {
+          "work_item_key": "septic.manhole",
+          "description": "Providing and fixing manhole cover with frame, 500 x 500 mm (light duty)",
+          "unit": "nos",
+          "section": "Septic Tank",
+          "trade": "plumbing",
+          "measure": "tank.manholes"
+        },
+        {
+          "work_item_key": "septic.pipe",
+          "description": "Providing and fixing PVC (SWR) pipe, 110 mm, from the septic tank to the soak pit, including fittings",
+          "unit": "m",
+          "section": "Septic Tank",
+          "trade": "plumbing",
+          "measure": "tank.pipe"
+        }
+      ]
+    }
+  ]
+}

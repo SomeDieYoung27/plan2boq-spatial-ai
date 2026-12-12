@@ -1,0 +1,6 @@
+[project]
+name = "geometry"
+version = "0.1.0"
+description = "First-class spatial mathematics: SE(3)/Sim(3) transforms, 2D/3D registration, planes/cylinders, uncertainty, distances & occlusion"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]

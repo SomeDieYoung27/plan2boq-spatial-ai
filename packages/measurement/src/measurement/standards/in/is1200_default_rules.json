@@ -1,0 +1,145 @@
+{
+  "name": "IS 1200 default",
+  "version": 5,
+  "note": "Starting point based on IS 1200 Part 2 (concrete), Part 3 (brickwork), Part 5 (formwork), Part 11 (flooring, skirting, dado), Part 12 (plastering) and Part 13 (painting); steel is an estimate in kg per m3 until bar bending schedules are read. Verify with your QS and clone to adjust.",
+  "rules": [
+    {
+      "trade": "brickwork",
+      "clause": "IS 1200 (Part 3)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "opening_deduction": [
+        {"max_area": 0.1, "deduct": false},
+        {"max_area": null, "deduct": true}
+      ],
+      "lintel_deduction": {"enabled": true, "depth": 0.15, "bearing_each_side": 0.15}
+    },
+    {
+      "trade": "plaster",
+      "clause": "IS 1200 (Part 12)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "opening_deduction": [
+        {"max_area": 0.5, "deduct_faces": 0, "add_reveals": false},
+        {"max_area": 3.0, "deduct_faces": 1, "add_reveals": false},
+        {"max_area": null, "deduct_faces": 2, "add_reveals": true}
+      ],
+      "one_face_deduct_from": "internal",
+      "reveals_to": "external"
+    },
+    {
+      "trade": "painting",
+      "clause": "IS 1200 (Part 13)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "opening_deduction": [
+        {"max_area": 0.5, "deduct_faces": 0, "add_reveals": false},
+        {"max_area": 3.0, "deduct_faces": 1, "add_reveals": false},
+        {"max_area": null, "deduct_faces": 2, "add_reveals": true}
+      ],
+      "one_face_deduct_from": "internal",
+      "reveals_to": "external"
+    },
+    {
+      "trade": "dado",
+      "clause": "IS 1200 (Part 11)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "opening_deduction": [
+        {"max_area": 0.5, "deduct_faces": 0, "add_reveals": false},
+        {"max_area": 3.0, "deduct_faces": 1, "add_reveals": false},
+        {"max_area": null, "deduct_faces": 2, "add_reveals": true}
+      ],
+      "one_face_deduct_from": "internal",
+      "reveals_to": "external"
+    },
+    {
+      "trade": "flooring",
+      "clause": "IS 1200 (Part 11)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "no_deduction_up_to": 0.1,
+      "threshold_share": 0.5,
+      "threshold_types": ["door", "opening"]
+    },
+    {
+      "trade": "skirting",
+      "clause": "IS 1200 (Part 11)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "deduct_openings": true
+    },
+    {
+      "trade": "ceiling",
+      "clause": "IS 1200 (Parts 12, 13)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "no_deduction_up_to": 0.1
+    },
+    {
+      "trade": "lintel",
+      "clause": "IS 1200 (Part 2)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "bearing_each_side": 0.15,
+      "depth": 0.15
+    },
+    {
+      "trade": "sunshade",
+      "clause": "IS 1200 (Part 2)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "extra_each_side": 0.15,
+      "projection": 0.45,
+      "average_thickness": 0.075
+    },
+    {
+      "trade": "concrete",
+      "clause": "IS 1200 (Part 2)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "beams_below_slab": true,
+      "slab_opening_no_deduction_up_to": 0.1,
+      "pcc_offset_each_side": 0.075,
+      "pcc_thickness": 0.075
+    },
+    {
+      "trade": "formwork",
+      "clause": "IS 1200 (Part 5)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "column_deduct_beam_ends": true,
+      "opening_no_deduction_up_to": 0.4,
+      "footing_slope_formed_above": 1.0
+    },
+    {
+      "trade": "steel",
+      "clause": "Estimate: kg per m3 of concrete (no bar bending schedule)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.1},
+      "kg_per_m3": {"footing": 80, "column": 180, "beam": 150, "slab": 90, "plinth_beam": 120, "tie_beam": 120,
+                    "stair": 100}
+    },
+    {
+      "trade": "electrical",
+      "clause": "CPWD General Specifications for Electrical Works, Part I (Internal)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "point_categories": {
+        "light": ["light", "wall_light", "fan", "wall_fan", "exhaust", "bell"],
+        "socket_5a": ["socket_5a"],
+        "power_15a": ["socket_15a", "ac", "geyser", "pump"]
+      },
+      "run_categories": {
+        "main_to_db": "main", "db_to_jb": "circuit", "db_to_15a_sockets": "power", "db_to_15a": "power",
+        "jb_to_switch": "point", "jb_to_points": "point"
+      },
+      "schedule_kinds": ["socket_5a", "ac", "geyser", "pump", "bell"],
+      "include_vertical": true
+    },
+    {
+      "trade": "plumbing",
+      "clause": "IS 1200 (Part 19) / CPWD Specifications (water supply and sanitary installations)",
+      "rounding": {"dimension": 0.01, "thickness": 0.001, "quantity": 0.01},
+      "fixture_pipes": {
+        "wc": {"cold_water": 3.0, "soil": 2.5},
+        "basin": {"cold_water": 3.0, "waste": 2.0},
+        "sink": {"cold_water": 3.0, "waste": 2.0},
+        "wall_mixer": {"cold_water": 3.0, "hot_water": 3.0},
+        "shower": {"cold_water": 3.0},
+        "health_faucet": {"cold_water": 3.0},
+        "tap": {"cold_water": 3.0},
+        "geyser": {"cold_water": 3.0, "hot_water": 3.0},
+        "floor_trap": {"waste": 2.0}
+      },
+      "rise_per_outlet": {"cold_water": 0.5, "hot_water": 0.5, "waste": 0.3, "soil": 0.0}
+    }
+  ]
+}
