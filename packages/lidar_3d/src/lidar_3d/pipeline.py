@@ -47,7 +47,7 @@ class LidarPipelineResult:
     unit_scale_to_m: float
     storey_elevations_m: List[float]
     registration: RegistrationResult
-    registration_status: str  # "verified" | "assumed_external" | "underdetermined" | "no_independent_reference" | "failed"
+    registration_status: str  # "verified" | "assumed_external" | "underdetermined" | "globally_ambiguous" | "no_independent_reference" | "failed"
     planes: List[FittedPlane]
     cylinders_world: List[FittedCylinder]
     correspondence: CorrespondenceResult
@@ -156,6 +156,7 @@ def run_lidar_scan_pipeline(
     # (NEVER align an inspected pipe onto itself and hide its own installation defect!)
     reg_res_mm: Optional[float] = None
     reg_status = "failed"
+    competing_structural_poses: List[SE3] = []
 
     if assume_registered:
         tf_scan_to_world = init_transform or SE3.identity()
@@ -287,6 +288,47 @@ def run_lidar_scan_pipeline(
                 if reg.converged and reg.pose_observable and math.isfinite(reg.rmse_mm) and reg.inlier_count >= 20:
                     reg_res_mm = round(reg.rmse_mm, 3)
                     reg_status = "verified"
+                    # Global discrete-symmetry check for UNSEEDED automatic ICP (`init_transform is None`):
+                    # A symmetric rectangular room has a full-rank local Jacobian at BOTH 0 deg and 180 deg!
+                    # Probe orthogonal yaw symmetries purely on structural surfaces (pipes NEVER enter ICP).
+                    if init_transform is None:
+                        c_ref = design_ref.mean(axis=0)
+                        R0, t0 = reg.transform.as_numpy()
+                        for yaw in (0.5 * math.pi, math.pi, 1.5 * math.pi):
+                            cy, sy = math.cos(yaw), math.sin(yaw)
+                            R_y = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                            R_init = R_y @ R0
+                            t_init = R_y @ (t0 - c_ref) + c_ref
+                            cand_reg = register_icp(
+                                source_pts=reg_source,
+                                target_pts=design_ref,
+                                init_transform=SE3.from_numpy(R_init, t_init),
+                                max_correspondence_dist_m=0.60,
+                                max_iters=35,
+                                trim_fraction=0.80,
+                                target_normals=design_nrm,
+                                source_normals=reg_source_nrm,
+                            )
+                            if (
+                                not cand_reg.pose_observable
+                                or cand_reg.inlier_count < 20
+                                or not math.isfinite(cand_reg.rmse_mm)
+                            ):
+                                continue
+                            if (
+                                cand_reg.rmse_mm > max(5.0, reg.rmse_mm * 2.0 + 1.5)
+                                or cand_reg.fitness < reg.fitness - 0.15
+                            ):
+                                continue
+                            Rc, tc = cand_reg.transform.as_numpy()
+                            dR = Rc.T @ R0
+                            rot_deg = math.degrees(
+                                math.acos(max(-1.0, min(1.0, 0.5 * (float(np.trace(dR)) - 1.0))))
+                            )
+                            p0_c = R0 @ c_ref + t0
+                            pc_c = Rc @ c_ref + tc
+                            if rot_deg > 10.0 or float(np.linalg.norm(pc_c - p0_c)) > 0.05:
+                                competing_structural_poses.append(cand_reg.transform)
                 elif not reg.pose_observable:
                     reg_res_mm = None
                     reg_status = "underdetermined"
@@ -339,6 +381,56 @@ def run_lidar_scan_pipeline(
 
     # 6. Match fitted cylinders to DesignGraph pipe_run assets
     corr = match_cylinders_to_design(cylinders_world, graph)
+
+    # 6b. Evaluate competing discrete structural symmetries (if unseeded automatic ICP found any):
+    # Never use inspected pipes to choose a pose; instead withhold certification (`globally_ambiguous`)
+    # whenever a competing structurally-plausible pose also explains the observed pipes with a
+    # materially different offset (> 5 mm) or asset identity!
+    if reg_status == "verified" and competing_structural_poses and corr.matches:
+        inv_reg = reg.transform.inverse()
+        R_inv, t_inv = inv_reg.as_numpy()
+        base_offsets = {m.asset_id: m.lateral_offset_mm for m in corr.matches}
+        for cand_tf in competing_structural_poses:
+            Rc, tc = cand_tf.as_numpy()
+            R_rel = Rc @ R_inv
+            t_rel = Rc @ t_inv + tc
+            rel_tf = SE3.from_numpy(R_rel, t_rel)
+            cand_cyls = [
+                FittedCylinder(
+                    geometry=CylinderSegment3D(
+                        start=rel_tf.apply_point(fc.geometry.start),
+                        end=rel_tf.apply_point(fc.geometry.end),
+                        radius_m=fc.geometry.radius_m,
+                    ),
+                    inlier_indices=fc.inlier_indices,
+                    inlier_count=fc.inlier_count,
+                    radial_rmse_mm=fc.radial_rmse_mm,
+                    p95_radial_err_mm=fc.p95_radial_err_mm,
+                    angular_coverage_deg=fc.angular_coverage_deg,
+                )
+                for fc in cylinders_world
+            ]
+            cand_corr = match_cylinders_to_design(cand_cyls, graph)
+            if len(cand_corr.matches) >= len(corr.matches):
+                cand_offsets = {m.asset_id: m.lateral_offset_mm for m in cand_corr.matches}
+                disagrees = set(cand_offsets.keys()) != set(base_offsets.keys()) or any(
+                    abs(cand_offsets[aid] - base_offsets[aid]) > 5.0 for aid in base_offsets
+                )
+                if disagrees:
+                    reg_status = "globally_ambiguous"
+                    reg_res_mm = None
+                    reg = RegistrationResult(
+                        transform=reg.transform,
+                        rmse_mm=reg.rmse_mm,
+                        p95_residual_mm=reg.p95_residual_mm,
+                        fitness=reg.fitness,
+                        inlier_count=reg.inlier_count,
+                        iterations=reg.iterations,
+                        converged=reg.converged,
+                        pose_observable=False,
+                        min_eig_ratio=reg.min_eig_ratio,
+                    )
+                    break
 
     # 7. Build immutable capture-scoped CoordinateFrame, Evidence, and ObservationGraph
     tf_world_to_scan = reg.transform.inverse()

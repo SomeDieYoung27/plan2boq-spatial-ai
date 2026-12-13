@@ -24,9 +24,51 @@ from uuid import uuid4
 
 import numpy as np
 
+from audit_engine.mode_c import RULE_OBSERVABILITY_GATE
 from audit_engine.models import AuditFinding, AuditReport, ReviewerDecision
 from core_bim.contracts import AuditInputBundle
 from core_bim.ifc_ingest import IfcIngestReport
+
+
+MAX_VERIFIED_REGISTRATION_RESIDUAL_MM = 10.0
+VERIFIED_REGISTRATION_STATUSES = frozenset({"verified", "assumed_external"})
+
+
+def evaluate_run_approval_eligibility(
+    lidar_report: Optional[Dict[str, Any]],
+    report: AuditReport,
+    finding_id: Optional[str] = None,
+) -> Tuple[bool, Optional[str]]:
+    """Shared server-side policy determining whether reviewer decisions may be persisted.
+
+    Blocks sign-off whenever raw LiDAR registration is unverified/underdetermined/globally ambiguous
+    or exceeds the 10.0 mm metrology quality limit, or when targeting a Mode C observability gate
+    finding lacking verified measurement support.
+    """
+    if lidar_report is not None:
+        status = str(lidar_report.get("registration_status") or "unknown")
+        if status not in VERIFIED_REGISTRATION_STATUSES:
+            return (
+                False,
+                f"Reviewer decisions are blocked because LiDAR registration status is '{status}' "
+                "(diagnostic preview only).",
+            )
+        rmse = lidar_report.get("registration_rmse_mm")
+        if rmse is None or float(rmse) > MAX_VERIFIED_REGISTRATION_RESIDUAL_MM:
+            return (
+                False,
+                f"Reviewer decisions are blocked because LiDAR registration residual "
+                f"({rmse} mm) exceeds the {MAX_VERIFIED_REGISTRATION_RESIDUAL_MM:.1f} mm quality limit.",
+            )
+    if finding_id is not None:
+        target = next((f for f in report.findings if f.finding_id == finding_id), None)
+        if target is not None and target.mode == "mode_c" and target.rule_id == RULE_OBSERVABILITY_GATE:
+            return (
+                False,
+                "Reviewer decisions are blocked on Mode C observability gate findings lacking "
+                "verified registration or metrology support.",
+            )
+    return True, None
 
 
 def finding_fingerprint(project_id: str, f: AuditFinding) -> str:
@@ -323,6 +365,12 @@ class AuditSessionStore:
             if finding_id not in fps:
                 conn.execute("ROLLBACK")
                 raise ValueError(f"Finding {finding_id!r} does not belong to audit run {rec.run_id!r}")
+            eligible, block_reason = evaluate_run_approval_eligibility(
+                rec.lidar_report, rec.report, finding_id=finding_id
+            )
+            if not eligible:
+                conn.execute("ROLLBACK")
+                raise PermissionError(block_reason or "Reviewer decisions are blocked for this audit run.")
 
             dec = ReviewerDecision(
                 finding_id=finding_id,
@@ -387,6 +435,11 @@ class AuditSessionStore:
         fps = rec.finding_fingerprints()
         if finding_id not in fps:
             raise ValueError(f"Finding {finding_id!r} does not belong to audit run {run_id!r}")
+        eligible, block_reason = evaluate_run_approval_eligibility(
+            rec.lidar_report, rec.report, finding_id=finding_id
+        )
+        if not eligible:
+            raise PermissionError(block_reason or "Reviewer decisions are blocked for this audit run.")
 
         dec = ReviewerDecision(
             finding_id=finding_id,

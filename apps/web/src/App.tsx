@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, RefreshCw, Upload, X } from "lucide-react";
 import {
+  fetchAuditRun,
   fetchDemoMechanicalRoom,
   getRunExcelUrl,
   rerunAuditRun,
@@ -10,7 +11,43 @@ import {
 } from "./api/client";
 import { AuditPanel } from "./components/AuditPanel";
 import { SpatialViewport } from "./components/SpatialViewport";
-import type { AuditFinding, AuditRunPayload, ColorMode } from "./types/spatial";
+import {
+  getApprovalBlockReason,
+  type AuditFinding,
+  type AuditRunPayload,
+  type ColorMode,
+} from "./types/spatial";
+
+const ACTIVE_RUN_STORAGE_KEY = "datumgrid_active_run_id";
+
+function readPersistedRunId(): string | null {
+  try {
+    const qs = new URLSearchParams(window.location.search).get("run_id");
+    if (qs && qs.trim()) return qs.trim();
+    const stored = window.sessionStorage.getItem(ACTIVE_RUN_STORAGE_KEY);
+    return stored && stored.trim() ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedRunId(runId: string | null): void {
+  try {
+    if (runId && runId.trim()) {
+      window.sessionStorage.setItem(ACTIVE_RUN_STORAGE_KEY, runId.trim());
+      const url = new URL(window.location.href);
+      url.searchParams.set("run_id", runId.trim());
+      window.history.replaceState(null, "", url.toString());
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("run_id");
+      window.history.replaceState(null, "", url.toString());
+    }
+  } catch {
+    // Ignore storage/history restrictions in constrained environments
+  }
+}
 
 export function App() {
   const [payload, setPayload] = useState<AuditRunPayload | null>(null);
@@ -92,7 +129,8 @@ export function App() {
   }, []);
 
   const loadDemo = useCallback(
-    async (tol: number) => {
+    async (tol: number, clearPersisted = false) => {
+      if (clearPersisted) writePersistedRunId(null);
       const seq = ++reqSeqRef.current;
       setLoading(true);
       setError(null);
@@ -114,10 +152,29 @@ export function App() {
     [applyPayload]
   );
 
-  // Initial demo load once on mount (subsequent tolerance changes rerun the ACTIVE run_id!)
+  // Restore previously active run on mount if present; otherwise load the demo once.
   useEffect(() => {
-    void loadDemo(15);
-  }, [loadDemo]);
+    const savedRunId = readPersistedRunId();
+    if (!savedRunId) {
+      void loadDemo(15);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    setError(null);
+    void fetchAuditRun(savedRunId)
+      .then((data) => {
+        if (seq !== reqSeqRef.current) return;
+        applyPayload(data, true);
+      })
+      .catch((err) => {
+        if (seq !== reqSeqRef.current) return;
+        setError(err instanceof Error ? err.message : `Failed to restore audit run ${savedRunId}`);
+      })
+      .finally(() => {
+        if (seq === reqSeqRef.current) setLoading(false);
+      });
+  }, [applyPayload, loadDemo]);
 
   const handleToleranceChange = async (newTol: number) => {
     setAllowedOffsetMm(newTol);
@@ -131,6 +188,7 @@ export function App() {
       if (seq !== reqSeqRef.current) return;
       setPayload(updated);
       setAllowedOffsetMm(updated.allowed_offset_mm);
+      if (updated.run_id) writePersistedRunId(updated.run_id);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
       // Restore committed run tolerance so slider and active run / Excel export never disagree!
@@ -146,6 +204,17 @@ export function App() {
       setError("Select an .ifc file first.");
       return;
     }
+    let parsedScale = 1.0;
+    if (uploadScanFile) {
+      const trimmedScale = uploadScanUnitScale.trim();
+      parsedScale = Number(trimmedScale);
+      if (!trimmedScale || !Number.isFinite(parsedScale) || parsedScale <= 0) {
+        setError(
+          "Scan unit scale to metres must be a finite positive number (e.g., 1.0 for m or 0.001 for mm)."
+        );
+        return;
+      }
+    }
     const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
@@ -159,7 +228,7 @@ export function App() {
             submittedBoqJson: uploadBoqJson,
             ratesJson: uploadRatesJson,
             allowedOffsetMm,
-            unitScaleToM: Number(uploadScanUnitScale) || 1.0,
+            unitScaleToM: parsedScale,
             assumeRegistered: uploadAssumeRegistered,
             registrationResidualMm: uploadScanResidualMm,
           })
@@ -174,6 +243,7 @@ export function App() {
           });
       if (seq !== reqSeqRef.current) return;
       applyPayload(data, true);
+      if (data.run_id) writePersistedRunId(data.run_id);
       closeUploadModal();
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
@@ -188,19 +258,15 @@ export function App() {
     setSelectedAssetId(finding.asset_id);
   };
 
-  const isDiagnosticUnverifiedScan = Boolean(
-    payload?.lidar_report &&
-      payload.lidar_report.registration_status !== "verified" &&
-      payload.lidar_report.registration_status !== "assumed_external"
-  );
+  const approvalBlockReason = getApprovalBlockReason(payload);
 
   const handleRecordDecision = async (
     findingId: string,
     decision: "accepted" | "overridden" | "dismissed"
   ) => {
-    // Block approvals while a tolerance rerun or upload is still pending, or when raw LiDAR
-    // registration is unverified/underdetermined (diagnostic preview mode only!).
-    if (!payload?.run_id || loading || isDiagnosticUnverifiedScan) return;
+    // Block approvals while a tolerance rerun or upload is still pending, or when server/metrology
+    // eligibility blocks sign-off (e.g., unverified pose or residual > 10 mm).
+    if (!payload?.run_id || loading || approvalBlockReason !== null) return;
     // Block approvals on ambiguous duplicate finding IDs
     const matchCount = payload.audit_report.findings.filter((f) => f.finding_id === findingId).length;
     if (matchCount !== 1) return;

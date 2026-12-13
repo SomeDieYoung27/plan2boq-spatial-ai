@@ -375,13 +375,12 @@ def register_icp(
             dists, indices = tree.query(transformed, k=1)
 
             within = dists <= stage_dist
-            # Enforce normal-compatible correspondences so vertical walls never snap onto horizontal floors!
+            # Strictly enforce normal-compatible correspondences whenever normals exist!
+            # Never fall back to distance-only pairs that can align orthogonal surfaces.
             if src_normals is not None and tgt_normals is not None:
                 rot_src_n = src_normals @ R_tot.T
                 normal_agree = np.abs(np.sum(rot_src_n * tgt_normals[indices], axis=1)) >= 0.70
-                compat = within & normal_agree
-                if int(np.count_nonzero(compat)) >= 12:
-                    within = compat
+                within = within & normal_agree
             fitness = float(np.mean(within))
             valid_idx = np.nonzero(within)[0]
             if len(valid_idx) < 6:
@@ -419,14 +418,12 @@ def register_icp(
     within = final_dists <= max_correspondence_dist_m
     if src_normals is not None and tgt_normals is not None:
         rot_src_n = src_normals @ R_tot.T
-        compat = within & (np.abs(np.sum(rot_src_n * tgt_normals[final_idx], axis=1)) >= 0.70)
-        if int(np.count_nonzero(compat)) >= 6:
-            within = compat
+        within = within & (np.abs(np.sum(rot_src_n * tgt_normals[final_idx], axis=1)) >= 0.70)
     fitness = float(np.mean(within))
     valid_src_idx = np.nonzero(within)[0]
     pose_observable = False
     min_eig_ratio = 0.0
-    if len(valid_src_idx) >= 3:
+    if len(valid_src_idx) >= 6:
         if tgt_normals is not None:
             surf_dists = np.abs(
                 np.sum(
@@ -451,6 +448,7 @@ def register_icp(
         rmse_mm = float("inf")
         p95_mm = float("inf")
         inlier_count = int(len(valid_src_idx))
+        converged = False
 
     return RegistrationResult(
         transform=SE3.from_numpy(R_tot, t_tot),

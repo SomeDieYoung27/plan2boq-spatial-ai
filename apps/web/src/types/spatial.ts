@@ -143,6 +143,7 @@ export interface LidarReport {
     | "verified"
     | "assumed_external"
     | "underdetermined"
+    | "globally_ambiguous"
     | "no_independent_reference"
     | "failed";
   registration_pose_observable: boolean;
@@ -166,9 +167,28 @@ export interface AuditRunPayload {
   allowed_offset_mm: number;
   ingest_report: IngestReport | null;
   lidar_report?: LidarReport | null;
+  approval_eligible?: boolean;
+  approval_block_reason?: string | null;
   audit_report: AuditReport;
   scene: SceneData;
   has_observations: boolean;
   has_boq_lines: boolean;
   has_rates: boolean;
+}
+
+export function getApprovalBlockReason(payload: AuditRunPayload | null): string | null {
+  if (!payload) return null;
+  if (payload.approval_eligible === false) {
+    return payload.approval_block_reason ?? "Reviewer sign-off is disabled for this audit run.";
+  }
+  const lr = payload.lidar_report;
+  if (lr) {
+    if (lr.registration_status !== "verified" && lr.registration_status !== "assumed_external") {
+      return `Approvals disabled until independent structural registration support is verified (${lr.registration_status.toUpperCase()}).`;
+    }
+    if (lr.registration_rmse_mm === null || lr.registration_rmse_mm > 10.0) {
+      return `Approvals disabled: registration residual (${lr.registration_rmse_mm ?? "unknown"} mm) exceeds the 10.0 mm quality limit.`;
+    }
+  }
+  return null;
 }

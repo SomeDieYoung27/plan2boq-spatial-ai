@@ -75,6 +75,8 @@ class SiteBenchmarkResult:
     scanned_design_pipes: int
     cylinders_fitted: int
     matched_pipes: int
+    false_positive_cylinders: int
+    duplicate_fragments: int
     cylinder_recall_all: float
     cylinder_recall_scanned: float
     axis_offset_mae_mm: Optional[float]
@@ -153,12 +155,47 @@ def _sample_analytical_room_planes(
     return np.vstack([floor, x_wall, y_wall])
 
 
+def _sample_analytical_box(
+    box: BoxSolid3D,
+    rng: np.random.Generator,
+    n_per_face: int = 120,
+    noise_mm: float = 1.0,
+) -> np.ndarray:
+    """Analytically sample exposed faces of a structural plinth/equipment box."""
+    sigma = noise_mm / 1000.0
+    cx, cy, cz = box.center.x, box.center.y, box.center.z
+    hx, hy, hz = 0.5 * box.size_x, 0.5 * box.size_y, 0.5 * box.size_z
+    top = np.column_stack(
+        [
+            rng.uniform(cx - hx + 0.05, cx + hx - 0.05, n_per_face),
+            rng.uniform(cy - hy + 0.05, cy + hy - 0.05, n_per_face),
+            rng.normal(cz + hz, sigma, n_per_face),
+        ]
+    )
+    x_pos = np.column_stack(
+        [
+            rng.normal(cx + hx, sigma, n_per_face),
+            rng.uniform(cy - hy + 0.05, cy + hy - 0.05, n_per_face),
+            rng.uniform(cz - hz + 0.05, cz + hz - 0.05, n_per_face),
+        ]
+    )
+    y_pos = np.column_stack(
+        [
+            rng.uniform(cx - hx + 0.05, cx + hx - 0.05, n_per_face),
+            rng.normal(cy + hy, sigma, n_per_face),
+            rng.uniform(cz - hz + 0.05, cz + hz - 0.05, n_per_face),
+        ]
+    )
+    return np.vstack([top, x_pos, y_pos])
+
+
 def _make_site_graph(
     project_id: str,
     lx: float,
     ly: float,
     lz: float,
     pipe_specs: List[Tuple[str, CylinderSegment3D]],
+    extra_structural_boxes: Optional[List[Tuple[str, BoxSolid3D]]] = None,
 ) -> AssetIdentityGraph:
     ev_id = f"ev-ifc-{project_id}"
     ev = Evidence(
@@ -188,6 +225,18 @@ def _make_site_graph(
             claims=[],
         )
     ]
+    for bid, bbox in extra_structural_boxes or []:
+        assets.append(
+            DesignAsset(
+                asset_id=bid,
+                asset_type="equipment",
+                tag=bid.upper(),
+                level_id="L1",
+                geometry=bbox,
+                coordinate_frame="world",
+                claims=[],
+            )
+        )
     for aid, cyl in pipe_specs:
         assets.append(
             DesignAsset(
@@ -267,7 +316,7 @@ def build_multisite_benchmark_scenarios() -> List[SiteScenario]:
         )
     )
 
-    # 2. EVAL — Pump room, one-sided 120-deg partial arc shadow, misaligned scanner, automatic ICP
+    # 2. EVAL — Pump room with asymmetric pump concrete plinth, one-sided 120-deg partial arcs, automatic ICP
     rng2 = np.random.default_rng(2002)
     p2_specs = [
         ("pipe-pmp-01", CylinderSegment3D(start=Point3D(x=1.0, y=2.2, z=2.6), end=Point3D(x=8.5, y=2.2, z=2.6), radius_m=0.100)),
@@ -277,9 +326,11 @@ def build_multisite_benchmark_scenarios() -> List[SiteScenario]:
         InstalledPipeTruth(p2_specs[0][0], p2_specs[0][1], CylinderSegment3D(start=Point3D(x=1.0, y=2.230, z=2.6), end=Point3D(x=8.5, y=2.230, z=2.6), radius_m=0.100), 30.0, True, arc_deg=120.0),
         InstalledPipeTruth(p2_specs[1][0], p2_specs[1][1], CylinderSegment3D(start=Point3D(x=1.0, y=4.002, z=2.6), end=Point3D(x=8.5, y=4.002, z=2.6), radius_m=0.075), 2.0, True, arc_deg=120.0),
     ]
+    p2_plinth = BoxSolid3D(center=Point3D(x=2.2, y=1.1, z=0.6), size_x=2.4, size_y=1.4, size_z=1.2)
     tf2 = SE3.from_translation_yaw(-0.09, 0.05, 0.03, math.radians(-4.0))
     w2 = np.vstack([
         _sample_analytical_room_planes(10.0, 6.0, 4.0, rng2, include_walls=True, noise_mm=1.0),
+        _sample_analytical_box(p2_plinth, rng2, n_per_face=350, noise_mm=1.0),
         *[_sample_analytical_cyl(pt.installed_cyl, 950, 1.2, pt.arc_deg, rng2) for pt in p2_truth],
     ])
     R2i, t2i = tf2.inverse().as_numpy()
@@ -287,11 +338,42 @@ def build_multisite_benchmark_scenarios() -> List[SiteScenario]:
         SiteScenario(
             site_id="site_pump_skid_eval",
             split="eval",
-            description="Pump skid (120-deg one-sided partial arcs, -4 deg yaw, automatic ICP)",
-            graph=_make_site_graph("SITE-PMP-EVAL", 10.0, 6.0, 4.0, p2_specs),
+            description="Pump skid (asymmetric plinth, 120-deg partial arcs, -4 deg yaw, automatic ICP)",
+            graph=_make_site_graph("SITE-PMP-EVAL", 10.0, 6.0, 4.0, p2_specs, extra_structural_boxes=[("plinth-pmp-01", p2_plinth)]),
             raw_scan=(w2 @ R2i.T) + t2i[None, :],
             true_scan_to_world=tf2,
             pipes_truth=p2_truth,
+            assume_registered=False,
+        )
+    )
+
+    # 2b. EVAL — Second automatic ICP site: Substation cooling bay with asymmetric transformer pad
+    rng2b = np.random.default_rng(2025)
+    p2b_specs = [
+        ("pipe-sub-01", CylinderSegment3D(start=Point3D(x=1.2, y=2.6, z=2.9), end=Point3D(x=9.2, y=2.6, z=2.9), radius_m=0.080)),
+        ("pipe-sub-02", CylinderSegment3D(start=Point3D(x=1.2, y=4.6, z=2.9), end=Point3D(x=9.2, y=4.6, z=2.9), radius_m=0.060)),
+    ]
+    p2b_truth = [
+        InstalledPipeTruth(p2b_specs[0][0], p2b_specs[0][1], CylinderSegment3D(start=Point3D(x=1.2, y=2.626, z=2.9), end=Point3D(x=9.2, y=2.626, z=2.9), radius_m=0.080), 26.0, True),
+        InstalledPipeTruth(p2b_specs[1][0], p2b_specs[1][1], CylinderSegment3D(start=Point3D(x=1.2, y=4.602, z=2.9), end=Point3D(x=9.2, y=4.602, z=2.9), radius_m=0.060), 2.0, True),
+    ]
+    p2b_pad = BoxSolid3D(center=Point3D(x=3.0, y=1.0, z=0.6), size_x=2.4, size_y=1.4, size_z=1.2)
+    tf2b = SE3.from_translation_yaw(0.06, -0.07, 0.02, math.radians(5.0))
+    w2b = np.vstack([
+        _sample_analytical_room_planes(11.0, 7.0, 4.2, rng2b, include_walls=True, noise_mm=1.1),
+        _sample_analytical_box(p2b_pad, rng2b, n_per_face=350, noise_mm=1.1),
+        *[_sample_analytical_cyl(pt.installed_cyl, 900, 1.3, 360.0, rng2b) for pt in p2b_truth],
+    ])
+    R2bi, t2bi = tf2b.inverse().as_numpy()
+    scenarios.append(
+        SiteScenario(
+            site_id="site_substation_icp_eval",
+            split="eval",
+            description="Substation cooling bay (asymmetric transformer pad, +5 deg yaw, automatic ICP)",
+            graph=_make_site_graph("SITE-SUB-EVAL", 11.0, 7.0, 4.2, p2b_specs, extra_structural_boxes=[("pad-xfmr-01", p2b_pad)]),
+            raw_scan=(w2b @ R2bi.T) + t2bi[None, :],
+            true_scan_to_world=tf2b,
+            pipes_truth=p2b_truth,
             assume_registered=False,
         )
     )
@@ -322,6 +404,35 @@ def build_multisite_benchmark_scenarios() -> List[SiteScenario]:
             raw_scan=w3,
             true_scan_to_world=SE3.identity(),
             pipes_truth=p3_truth,
+            assume_registered=True,
+            known_registration_residual_mm=1.0,
+        )
+    )
+
+    # 3b. EVAL — Dense 60 mm OD pipe rack with BOTH adjacent 80 mm pipes visible
+    rng3b = np.random.default_rng(3033)
+    p3b_specs = [
+        ("rack-b-01", CylinderSegment3D(start=Point3D(x=1.0, y=2.40, z=2.8), end=Point3D(x=9.0, y=2.40, z=2.8), radius_m=0.030)),
+        ("rack-b-02", CylinderSegment3D(start=Point3D(x=1.0, y=2.48, z=2.8), end=Point3D(x=9.0, y=2.48, z=2.8), radius_m=0.030)),
+    ]
+    p3b_truth = [
+        InstalledPipeTruth(p3b_specs[0][0], p3b_specs[0][1], p3b_specs[0][1], 0.0, True),
+        InstalledPipeTruth(p3b_specs[1][0], p3b_specs[1][1], p3b_specs[1][1], 0.0, True),
+    ]
+    w3b = np.vstack([
+        _sample_analytical_room_planes(10.0, 6.0, 4.0, rng3b, include_walls=False, noise_mm=1.0),
+        _sample_analytical_cyl(p3b_truth[0].installed_cyl, 800, 1.0, 360.0, rng3b),
+        _sample_analytical_cyl(p3b_truth[1].installed_cyl, 800, 1.0, 360.0, rng3b),
+    ])
+    scenarios.append(
+        SiteScenario(
+            site_id="site_dense_both_visible_eval",
+            split="eval",
+            description="Dense 60 mm OD rack with BOTH adjacent 80 mm neighbors visible (external control)",
+            graph=_make_site_graph("SITE-RACK2-EVAL", 10.0, 6.0, 4.0, p3b_specs),
+            raw_scan=w3b,
+            true_scan_to_world=SE3.identity(),
+            pipes_truth=p3b_truth,
             assume_registered=True,
             known_registration_residual_mm=1.0,
         )
@@ -411,7 +522,72 @@ def build_multisite_benchmark_scenarios() -> List[SiteScenario]:
         )
     )
 
+    # 7. EVAL — False-confidence trap C: Globally symmetric 10x6 room rotated 180 deg unseeded
+    rng7 = np.random.default_rng(7007)
+    p7_specs = [
+        ("trap-sym-01", CylinderSegment3D(start=Point3D(x=1.0, y=2.985, z=2.8), end=Point3D(x=9.0, y=2.985, z=2.8), radius_m=0.100)),
+    ]
+    p7_truth = [
+        InstalledPipeTruth(p7_specs[0][0], p7_specs[0][1], CylinderSegment3D(start=Point3D(x=1.0, y=3.015, z=2.8), end=Point3D(x=9.0, y=3.015, z=2.8), radius_m=0.100), 30.0, True),
+    ]
+    tf7 = SE3.from_translation_yaw(10.0, 6.0, 0.0, math.pi)
+    R7, t7 = tf7.as_numpy()
+    w7 = np.vstack([
+        _sample_analytical_room_planes(10.0, 6.0, 4.0, rng7, include_walls=True, noise_mm=1.0),
+        _sample_analytical_cyl(p7_truth[0].installed_cyl, 900, 1.0, 360.0, rng7),
+    ])
+    scenarios.append(
+        SiteScenario(
+            site_id="site_symmetric_room_trap_eval",
+            split="eval",
+            description="False-confidence trap: 180-deg symmetric rectangular room unseeded (MUST REVIEW, 0 false PASS)",
+            graph=_make_site_graph("SITE-TRAP-SYM", 10.0, 6.0, 4.0, p7_specs),
+            raw_scan=(w7 - t7[None, :]) @ R7,
+            true_scan_to_world=tf7,
+            pipes_truth=p7_truth,
+            assume_registered=False,
+            expect_pose_observable=False,
+        )
+    )
+
     return scenarios
+
+
+def _finite_support_cylinder_metrics(
+    gt: CylinderSegment3D, pred: CylinderSegment3D
+) -> Tuple[float, float, float, float, float]:
+    """Independent finite-support cylinder comparison returning:
+    `(axis_angle_deg, overlap_len_m, overlap_ratio, lateral_mm, radius_err_mm)`.
+
+    Crucially checks finite axial overlap so disjoint collinear segments (e.g. x=1..4 vs x=6..9)
+    yield `overlap_len_m == 0.0` and NEVER false-match each other!
+    """
+    a_gt = np.array(gt.start.as_tuple(), dtype=np.float64)
+    gt_u = gt.axis_unit()
+    pr_u = pred.axis_unit()
+    u_gt = np.array([gt_u.x, gt_u.y, gt_u.z], dtype=np.float64)
+    u_pr = np.array([pr_u.x, pr_u.y, pr_u.z], dtype=np.float64)
+    ang_deg = math.degrees(math.acos(max(-1.0, min(1.0, abs(float(np.dot(u_gt, u_pr)))))))
+
+    p0 = np.array(pred.start.as_tuple(), dtype=np.float64)
+    p1 = np.array(pred.end.as_tuple(), dtype=np.float64)
+    s0 = float(np.dot(p0 - a_gt, u_gt))
+    s1 = float(np.dot(p1 - a_gt, u_gt))
+    s_lo, s_hi = (s0, s1) if s0 <= s1 else (s1, s0)
+    ov_lo = max(0.0, s_lo)
+    ov_hi = min(gt.length_m, s_hi)
+    ov_len = max(0.0, ov_hi - ov_lo)
+    ov_ratio = ov_len / max(gt.length_m, pred.length_m, 1e-6)
+
+    if ov_len > 1e-4:
+        lat_mm = lateral_offset_on_overlap_mm(gt, pred)[0]
+    else:
+        # Disjoint axially: use full 3D midpoint separation so collinear non-overlapping pipes are penalized
+        gt_mid = np.array(gt.midpoint().as_tuple(), dtype=np.float64)
+        pr_mid = np.array(pred.midpoint().as_tuple(), dtype=np.float64)
+        lat_mm = float(np.linalg.norm(pr_mid - gt_mid)) * 1000.0
+    rad_err_mm = abs(pred.radius_m - gt.radius_m) * 1000.0
+    return ang_deg, ov_len, ov_ratio, lat_mm, rad_err_mm
 
 
 def evaluate_scenario(sc: SiteScenario) -> SiteBenchmarkResult:
@@ -436,7 +612,6 @@ def evaluate_scenario(sc: SiteScenario) -> SiteBenchmarkResult:
     R_est, t_est = res.registration.transform.as_numpy()
     R_true, t_true = sc.true_scan_to_world.as_numpy()
     if sc.expect_pose_observable:
-        # Evaluate translation error at room centroid for apples-to-apples comparison
         center = np.array([5.0, 3.0, 2.0], dtype=np.float64)
         p_est = R_est @ center + t_est
         p_true = R_true @ center + t_true
@@ -450,35 +625,67 @@ def evaluate_scenario(sc: SiteScenario) -> SiteBenchmarkResult:
     scanned_truth = [pt for pt in sc.pipes_truth if pt.is_scanned]
     scanned_ids = {pt.asset_id for pt in scanned_truth}
 
+    # Independent finite-support ownership mapping: determine which true physical pipe (if any)
+    # each fitted cylinder actually lies on, completely independent of the pipeline's claimed ID.
+    fitted_true_owner: Dict[int, Optional[str]] = {}
+    fitted_owner_metrics: Dict[int, Tuple[float, float]] = {}
+    if sc.expect_pose_observable:
+        for fidx, fc in enumerate(res.cylinders_world):
+            best_aid: Optional[str] = None
+            best_cost = float("inf")
+            best_pair = (0.0, 0.0)
+            for pt in scanned_truth:
+                ang_deg, ov_len, ov_ratio, lat_mm, rad_err_mm = _finite_support_cylinder_metrics(
+                    pt.installed_cyl, fc.geometry
+                )
+                if (
+                    ang_deg <= 15.0
+                    and ov_len >= 0.25
+                    and ov_ratio >= 0.20
+                    and lat_mm <= 60.0
+                    and rad_err_mm <= 25.0
+                ):
+                    cost = lat_mm + 2.0 * rad_err_mm + (1.0 - ov_ratio) * 20.0
+                    if cost < best_cost:
+                        best_cost = cost
+                        best_aid = pt.asset_id
+                        best_pair = (lat_mm, rad_err_mm)
+            fitted_true_owner[fidx] = best_aid
+            if best_aid is not None:
+                fitted_owner_metrics[fidx] = best_pair
+
     wrong_assignments = 0
-    matched_true_pipes = 0
+    correctly_matched_ids: set[str] = set()
     axis_errs: List[float] = []
     radius_errs: List[float] = []
+
     for m in res.correspondence.matches:
         if m.asset_id not in scanned_ids:
             wrong_assignments += 1
             continue
         if sc.expect_pose_observable:
-            fc = res.cylinders_world[m.fitted_index]
-            gt = truth_by_id[m.asset_id].installed_cyl
-            ax_err_mm, _, _ = lateral_offset_on_overlap_mm(gt, fc.geometry)
-            # Also detect swapped scanned-pipe assignment (closer to a different installed pipe by >5 mm)
-            best_other_err = min(
-                (
-                    lateral_offset_on_overlap_mm(other.installed_cyl, fc.geometry)[0]
-                    for other in scanned_truth
-                    if other.asset_id != m.asset_id
-                ),
-                default=float("inf"),
-            )
-            if best_other_err + 5.0 < ax_err_mm:
+            true_owner = fitted_true_owner.get(m.fitted_index)
+            if true_owner != m.asset_id:
                 wrong_assignments += 1
                 continue
-            matched_true_pipes += 1
-            axis_errs.append(ax_err_mm)
-            radius_errs.append(abs(fc.geometry.radius_m - gt.radius_m) * 1000.0)
+            correctly_matched_ids.add(m.asset_id)
+            lat_mm, rad_err_mm = fitted_owner_metrics[m.fitted_index]
+            axis_errs.append(lat_mm)
+            radius_errs.append(rad_err_mm)
         else:
-            matched_true_pipes += 1
+            # Review-only unobservable traps do NOT claim verified geometric matching;
+            # count asset presence only if pose was withheld as expected.
+            if res.registration_status != "verified":
+                correctly_matched_ids.add(m.asset_id)
+
+    matched_true_pipes = len(correctly_matched_ids)
+    owned_cylinders = [o for o in fitted_true_owner.values() if o is not None]
+    false_positive_cylinders = (
+        sum(1 for o in fitted_true_owner.values() if o is None) if sc.expect_pose_observable else 0
+    )
+    duplicate_fragments = (
+        max(0, len(owned_cylinders) - len(set(owned_cylinders))) if sc.expect_pose_observable else 0
+    )
 
     known_violations = 0
     caught_violations = 0
@@ -491,7 +698,8 @@ def evaluate_scenario(sc: SiteScenario) -> SiteBenchmarkResult:
             known_violations += 1
             f = findings_by_asset.get(pt.asset_id)
             if f is not None:
-                if f.disposition == "fail":
+                # Credit caught_violations ONLY when the physical asset identity is actually correct!
+                if f.disposition == "fail" and pt.asset_id in correctly_matched_ids:
                     caught_violations += 1
                 elif f.disposition == "pass":
                     false_passes += 1
@@ -516,6 +724,8 @@ def evaluate_scenario(sc: SiteScenario) -> SiteBenchmarkResult:
         scanned_design_pipes=scanned_pipes,
         cylinders_fitted=len(res.cylinders_world),
         matched_pipes=len(res.correspondence.matches),
+        false_positive_cylinders=false_positive_cylinders,
+        duplicate_fragments=duplicate_fragments,
         cylinder_recall_all=round(matched_true_pipes / max(1, total_pipes), 4),
         cylinder_recall_scanned=round(matched_true_pipes / max(1, scanned_pipes), 4),
         axis_offset_mae_mm=round(float(np.mean(axis_errs)), 3) if axis_errs else None,
@@ -531,34 +741,86 @@ def evaluate_scenario(sc: SiteScenario) -> SiteBenchmarkResult:
     )
 
 
+def _summarize_subset(subset: List[SiteBenchmarkResult]) -> Dict[str, object]:
+    total_design = sum(r.total_design_pipes for r in subset)
+    total_scanned = sum(r.scanned_design_pipes for r in subset)
+    # Count only identity-correct matches on observable sites for verified recall
+    verified_matched = sum(
+        round(r.cylinder_recall_scanned * r.scanned_design_pipes)
+        for r in subset
+        if r.pose_translation_err_mm is not None
+    )
+    observable_design = sum(r.total_design_pipes for r in subset if r.pose_translation_err_mm is not None)
+    observable_scanned = sum(r.scanned_design_pipes for r in subset if r.pose_translation_err_mm is not None)
+    auto_icp_obs = [r for r in subset if r.mode == "automatic_icp" and r.pose_translation_err_mm is not None]
+    ax_vals = [r.axis_offset_mae_mm for r in subset if r.axis_offset_mae_mm is not None]
+    rd_vals = [r.radius_mae_mm for r in subset if r.radius_mae_mm is not None]
+    return {
+        "site_count": len(subset),
+        "total_design_pipes": total_design,
+        "total_scanned_pipes": total_scanned,
+        "verified_design_pipes": observable_design,
+        "verified_scanned_pipes": observable_scanned,
+        "verified_recall_all_design_pipes": round(verified_matched / max(1, observable_design), 4),
+        "verified_recall_scanned_pipes": round(verified_matched / max(1, observable_scanned), 4),
+        "wrong_asset_assignments": sum(r.wrong_asset_assignments for r in subset),
+        "false_positive_cylinders": sum(r.false_positive_cylinders for r in subset),
+        "duplicate_fragments": sum(r.duplicate_fragments for r in subset),
+        "false_passes_on_known_violations": sum(r.false_passes for r in subset),
+        "known_violations": sum(r.known_violations for r in subset),
+        "caught_violations": sum(r.caught_violations for r in subset),
+        "mean_automatic_icp_pose_err_mm": (
+            round(float(np.mean([r.pose_translation_err_mm for r in auto_icp_obs])), 3)
+            if auto_icp_obs
+            else None
+        ),
+        "mean_axis_offset_mae_mm": round(float(np.mean(ax_vals)), 3) if ax_vals else None,
+        "mean_radius_mae_mm": round(float(np.mean(rd_vals)), 3) if rd_vals else None,
+        "total_runtime_ms": round(sum(r.runtime_ms for r in subset), 2),
+        "max_peak_memory_mb": round(max((r.peak_memory_mb for r in subset), default=0.0), 3),
+    }
+
+
 def run_benchmark(out_dir: Optional[Path] = None) -> Dict[str, object]:
     scenarios = build_multisite_benchmark_scenarios()
     results = [evaluate_scenario(sc) for sc in scenarios]
 
+    dev_results = [r for r in results if r.split == "dev"]
+    eval_results = [r for r in results if r.split == "eval"]
+    eval_auto = [r for r in eval_results if r.mode == "automatic_icp" and r.pose_translation_err_mm is not None]
+    eval_ext = [r for r in eval_results if r.mode == "assumed_external" and r.pose_translation_err_mm is not None]
+    eval_traps = [r for r in eval_results if r.pose_translation_err_mm is None]
+
+    eval_summary = _summarize_subset(eval_results)
+    dev_summary = _summarize_subset(dev_results)
+    # Backward-compatible overall aggregate (clearly separating dev vs eval in payload and scorecard)
     total_design = sum(r.total_design_pipes for r in results)
     total_scanned = sum(r.scanned_design_pipes for r in results)
-    total_matched_true = sum(r.matched_pipes - r.wrong_asset_assignments for r in results)
+    total_matched_true = sum(round(r.cylinder_recall_scanned * r.scanned_design_pipes) for r in results)
     total_wrong = sum(r.wrong_asset_assignments for r in results)
     total_false_passes = sum(r.false_passes for r in results)
     total_violations = sum(r.known_violations for r in results)
     total_caught = sum(r.caught_violations for r in results)
-    observable_results = [r for r in results if r.pose_translation_err_mm is not None]
+    auto_obs = [r for r in results if r.mode == "automatic_icp" and r.pose_translation_err_mm is not None]
 
     aggregate = {
         "site_count": len(results),
-        "dev_sites": sum(1 for r in results if r.split == "dev"),
-        "eval_sites": sum(1 for r in results if r.split == "eval"),
+        "dev_sites": len(dev_results),
+        "eval_sites": len(eval_results),
         "total_design_pipes": total_design,
         "total_scanned_pipes": total_scanned,
         "end_to_end_recall_all_design_pipes": round(total_matched_true / max(1, total_design), 4),
         "recall_over_scanned_pipes": round(total_matched_true / max(1, total_scanned), 4),
+        "eval_verified_recall_all_design_pipes": eval_summary["verified_recall_all_design_pipes"],
+        "eval_verified_recall_scanned_pipes": eval_summary["verified_recall_scanned_pipes"],
         "wrong_asset_assignments": total_wrong,
+        "false_positive_cylinders": sum(r.false_positive_cylinders for r in results),
         "false_passes_on_known_violations": total_false_passes,
         "known_violations": total_violations,
         "caught_violations_on_observable_sites": total_caught,
         "mean_pose_translation_err_mm": (
-            round(float(np.mean([r.pose_translation_err_mm for r in observable_results])), 3)
-            if observable_results
+            round(float(np.mean([r.pose_translation_err_mm for r in auto_obs])), 3)
+            if auto_obs
             else None
         ),
         "mean_axis_offset_mae_mm": (
@@ -583,6 +845,15 @@ def run_benchmark(out_dir: Optional[Path] = None) -> Dict[str, object]:
 
     payload = {
         "benchmark": "phase_2b_multisite_lidar_perception",
+        "dev_summary": dev_summary,
+        "eval_summary": {
+            **eval_summary,
+            "partitions": {
+                "automatic_icp": _summarize_subset(eval_auto),
+                "assumed_external": _summarize_subset(eval_ext),
+                "unobservable_traps": _summarize_subset(eval_traps),
+            },
+        },
         "aggregate": aggregate,
         "sites": [asdict(r) for r in results],
     }
@@ -595,8 +866,8 @@ def run_benchmark(out_dir: Optional[Path] = None) -> Dict[str, object]:
         md_lines = [
             "# Phase 2B Non-Circular Multi-Site LiDAR Perception Scorecard",
             "",
-            "| Site | Split | Reg Status | Pose Err (mm / deg) | Recall (All / Scanned) | Axis MAE (mm) | Radius MAE (mm) | Wrong Assign | False Pass | Runtime (ms) | Peak Mem (MB) |",
-            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Site | Split | Mode | Reg Status | Pose Err (mm / deg) | Recall (All / Scanned) | Axis MAE (mm) | Radius MAE (mm) | FP / Frag | Wrong Assign | False Pass |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for r in results:
             pose_str = (
@@ -607,22 +878,21 @@ def run_benchmark(out_dir: Optional[Path] = None) -> Dict[str, object]:
             ax_str = f"{r.axis_offset_mae_mm:.2f}" if r.axis_offset_mae_mm is not None else "—"
             rd_str = f"{r.radius_mae_mm:.2f}" if r.radius_mae_mm is not None else "—"
             md_lines.append(
-                f"| `{r.site_id}` | {r.split} | `{r.registration_status}` | {pose_str} | "
+                f"| `{r.site_id}` | {r.split} | {r.mode} | `{r.registration_status}` | {pose_str} | "
                 f"{r.cylinder_recall_all:.0%} / {r.cylinder_recall_scanned:.0%} | {ax_str} | {rd_str} | "
-                f"{r.wrong_asset_assignments} | {r.false_passes} | {r.runtime_ms:.1f} | {r.peak_memory_mb:.2f} |"
+                f"{r.false_positive_cylinders} / {r.duplicate_fragments} | {r.wrong_asset_assignments} | {r.false_passes} |"
             )
         md_lines.extend(
             [
                 "",
-                "## Aggregate Summary",
-                f"- **End-to-end recall (missed assets in denominator):** `{aggregate['end_to_end_recall_all_design_pipes']:.1%}` ({total_matched_true}/{total_design})",
-                f"- **Recall over scanned pipes:** `{aggregate['recall_over_scanned_pipes']:.1%}` ({total_matched_true}/{total_scanned})",
-                f"- **Wrong-asset assignments:** `{total_wrong}`",
-                f"- **False passes on known violations:** `{total_false_passes}`",
-                f"- **Mean axis MAE (observable sites):** `{aggregate['mean_axis_offset_mae_mm']} mm`",
-                f"- **Mean radius MAE (observable sites):** `{aggregate['mean_radius_mae_mm']} mm`",
+                "## Held-Out Evaluation Summary (`eval` split only)",
+                f"- **Verified eval recall (all design pipes, traps excluded):** `{eval_summary['verified_recall_all_design_pipes']:.1%}`",
+                f"- **Verified eval recall (scanned pipes, traps excluded):** `{eval_summary['verified_recall_scanned_pipes']:.1%}`",
+                f"- **Automatic-ICP eval mean pose error:** `{eval_summary['mean_automatic_icp_pose_err_mm']} mm`",
+                f"- **Eval wrong-asset assignments:** `{eval_summary['wrong_asset_assignments']}` | **FP cylinders:** `{eval_summary['false_positive_cylinders']}` | **False passes:** `{eval_summary['false_passes_on_known_violations']}`",
+                f"- **Eval mean axis MAE:** `{eval_summary['mean_axis_offset_mae_mm']} mm` | **Mean radius MAE:** `{eval_summary['mean_radius_mae_mm']} mm`",
                 "",
-                "> **Scope Note:** All 6 benchmark sites above are independently generated analytical synthetic point clouds (non-circular with `lidar_3d` sampling). Real public and customer LiDAR scans remain unverified until external datasets are ingested.",
+                "> **Scope Note:** All sites above are independently generated analytical synthetic point clouds (non-circular with `lidar_3d` sampling). Real public and customer LiDAR scans remain unverified until external datasets are evaluated via `lidar_3d.datasets`.",
             ]
         )
         (out_dir / "SCORECARD.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")

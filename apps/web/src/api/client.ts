@@ -92,6 +92,14 @@ export async function uploadIfcAuditPackage(
   return res.json();
 }
 
+export async function fetchAuditRun(runId: string): Promise<AuditRunPayload> {
+  const res = await fetch(`${API_BASE}/api/v1/runs/${encodeURIComponent(runId)}`);
+  if (!res.ok) {
+    throw new Error(`Failed to restore audit run ${runId} (${res.status}): ${await res.text()}`);
+  }
+  return res.json();
+}
+
 export async function rerunAuditRun(
   runId: string,
   allowedOffsetMm: number

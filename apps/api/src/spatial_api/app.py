@@ -26,7 +26,7 @@ from measurement.exporters.excel import export_audit_workbook
 from synthetic_gen.mechanical_room import MechanicalRoomConfig, generate_mechanical_room
 
 from .scene import build_viewer_scene
-from .store import AuditRunRecord, AuditSessionStore
+from .store import AuditRunRecord, AuditSessionStore, evaluate_run_approval_eligibility
 
 app = FastAPI(
     title="Spatial Verification API",
@@ -78,6 +78,8 @@ def _serialize_run_response(rec: AuditRunRecord) -> Dict[str, Any]:
         "allowed_offset_mm": rec.allowed_offset_mm,
         "ingest_report": rec.ingest_report.model_dump(mode="json") if rec.ingest_report else None,
         "lidar_report": rec.lidar_report,
+        "approval_eligible": evaluate_run_approval_eligibility(rec.lidar_report, rec.report)[0],
+        "approval_block_reason": evaluate_run_approval_eligibility(rec.lidar_report, rec.report)[1],
         "projection": proj.model_dump(mode="json"),
         "audit_report": rec.report.model_dump(mode="json"),
         "scene": scene,
@@ -478,6 +480,8 @@ def record_run_decision(run_id: str, payload: DecisionCreateRequest) -> Dict[str
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, ValidationError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return dec.model_dump(mode="json")
@@ -514,6 +518,8 @@ def record_reviewer_decision(project_id: str, payload: DecisionCreateRequest) ->
                 decision=payload.decision,
                 note=payload.note,
             )
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ValueError, ValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return dec.model_dump(mode="json")
@@ -528,7 +534,7 @@ def record_reviewer_decision(project_id: str, payload: DecisionCreateRequest) ->
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
+    except (RuntimeError, PermissionError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, ValidationError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

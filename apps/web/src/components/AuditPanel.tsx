@@ -1,8 +1,9 @@
 import { useState } from "react";
-import type {
-  AuditFinding,
-  AuditRunPayload,
-  ReviewerDecision,
+import {
+  getApprovalBlockReason,
+  type AuditFinding,
+  type AuditRunPayload,
+  type ReviewerDecision,
 } from "../types/spatial";
 
 interface Props {
@@ -108,11 +109,8 @@ export function AuditPanel({
 
   const hasPendingToleranceDraft =
     pendingRerun || allowedOffsetMm !== payload.allowed_offset_mm;
-  const isDiagnosticUnverifiedScan = Boolean(
-    payload.lidar_report &&
-      payload.lidar_report.registration_status !== "verified" &&
-      payload.lidar_report.registration_status !== "assumed_external"
-  );
+  const approvalBlockReason = getApprovalBlockReason(payload);
+  const isDiagnosticUnverifiedScan = approvalBlockReason !== null;
 
   return (
     <aside className="sidebar">
@@ -228,9 +226,9 @@ export function AuditPanel({
               Matched: {payload.lidar_report.matched_pipes} · Ambig: {payload.lidar_report.ambiguous_cylinders} ·
               Unmatched design: {payload.lidar_report.unmatched_design_pipes.length}
             </div>
-            {isDiagnosticUnverifiedScan && (
+            {approvalBlockReason && (
               <div style={{ marginTop: 3, color: "#FCD34D" }}>
-                Approvals disabled until independent structural registration support is verified.
+                {approvalBlockReason}
               </div>
             )}
           </div>
