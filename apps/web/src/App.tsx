@@ -5,6 +5,7 @@ import {
   getRunExcelUrl,
   rerunAuditRun,
   submitRunDecision,
+  uploadIfcAndScanPackage,
   uploadIfcAuditPackage,
 } from "./api/client";
 import { AuditPanel } from "./components/AuditPanel";
@@ -27,9 +28,13 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Full Phase 1.1 upload package modal state (IFC + optional BOQ, Rates, Scan Observations)
+  // Full Phase 1.1 + Phase 2B upload package modal state (IFC + optional Raw LiDAR Scan / BOQ / Rates)
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
   const [uploadIfcFile, setUploadIfcFile] = useState<File | null>(null);
+  const [uploadScanFile, setUploadScanFile] = useState<File | null>(null);
+  const [uploadScanUnitScale, setUploadScanUnitScale] = useState<string>("1.0");
+  const [uploadAssumeRegistered, setUploadAssumeRegistered] = useState<boolean>(false);
+  const [uploadScanResidualMm, setUploadScanResidualMm] = useState<string>("");
   const [uploadProjectId, setUploadProjectId] = useState<string>("");
   const [uploadRevision, setUploadRevision] = useState<string>("IFC-REV-1");
   const [uploadBoqJson, setUploadBoqJson] = useState<string>("");
@@ -41,6 +46,10 @@ export function App() {
 
   const resetUploadModal = useCallback(() => {
     setUploadIfcFile(null);
+    setUploadScanFile(null);
+    setUploadScanUnitScale("1.0");
+    setUploadAssumeRegistered(false);
+    setUploadScanResidualMm("");
     setUploadProjectId("");
     setUploadRevision("IFC-REV-1");
     setUploadBoqJson("");
@@ -141,15 +150,28 @@ export function App() {
     setLoading(true);
     setError(null);
     try {
-      const data = await uploadIfcAuditPackage({
-        ifcFile: uploadIfcFile,
-        projectId: uploadProjectId,
-        designRevision: uploadRevision,
-        submittedBoqJson: uploadBoqJson,
-        ratesJson: uploadRatesJson,
-        observationsJson: uploadObsJson,
-        allowedOffsetMm,
-      });
+      const data = uploadScanFile
+        ? await uploadIfcAndScanPackage({
+            ifcFile: uploadIfcFile,
+            scanFile: uploadScanFile,
+            projectId: uploadProjectId,
+            designRevision: uploadRevision,
+            submittedBoqJson: uploadBoqJson,
+            ratesJson: uploadRatesJson,
+            allowedOffsetMm,
+            unitScaleToM: Number(uploadScanUnitScale) || 1.0,
+            assumeRegistered: uploadAssumeRegistered,
+            registrationResidualMm: uploadScanResidualMm,
+          })
+        : await uploadIfcAuditPackage({
+            ifcFile: uploadIfcFile,
+            projectId: uploadProjectId,
+            designRevision: uploadRevision,
+            submittedBoqJson: uploadBoqJson,
+            ratesJson: uploadRatesJson,
+            observationsJson: uploadObsJson,
+            allowedOffsetMm,
+          });
       if (seq !== reqSeqRef.current) return;
       applyPayload(data, true);
       closeUploadModal();
@@ -166,12 +188,19 @@ export function App() {
     setSelectedAssetId(finding.asset_id);
   };
 
+  const isDiagnosticUnverifiedScan = Boolean(
+    payload?.lidar_report &&
+      payload.lidar_report.registration_status !== "verified" &&
+      payload.lidar_report.registration_status !== "assumed_external"
+  );
+
   const handleRecordDecision = async (
     findingId: string,
     decision: "accepted" | "overridden" | "dismissed"
   ) => {
-    // Block approvals while a tolerance rerun or upload is still pending (prevents approving stale run!)
-    if (!payload?.run_id || loading) return;
+    // Block approvals while a tolerance rerun or upload is still pending, or when raw LiDAR
+    // registration is unverified/underdetermined (diagnostic preview mode only!).
+    if (!payload?.run_id || loading || isDiagnosticUnverifiedScan) return;
     // Block approvals on ambiguous duplicate finding IDs
     const matchCount = payload.audit_report.findings.filter((f) => f.finding_id === findingId).length;
     if (matchCount !== 1) return;
@@ -310,6 +339,48 @@ export function App() {
                 style={{ display: "block", marginTop: 4 }}
               />
             </label>
+            <label style={{ fontSize: 12 }}>
+              Raw LiDAR Point Cloud (.ply, .las, .xyz, .pts — optional diagnostic preview):
+              <input
+                type="file"
+                data-testid="scan-file-input"
+                accept=".ply,.las,.xyz,.pts"
+                onChange={(e) => setUploadScanFile(e.target.files?.[0] ?? null)}
+                style={{ display: "block", marginTop: 4 }}
+              />
+            </label>
+            {uploadScanFile && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, alignItems: "end" }}>
+                <label style={{ fontSize: 11 }}>
+                  Scan Scale (to m):
+                  <input
+                    data-testid="scan-unit-scale-input"
+                    value={uploadScanUnitScale}
+                    onChange={(e) => setUploadScanUnitScale(e.target.value)}
+                    placeholder="1.0 (m) or 0.001 (mm)"
+                    style={{ width: "100%", marginTop: 4, padding: 5, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+                  />
+                </label>
+                <label style={{ fontSize: 11 }}>
+                  External Residual (mm):
+                  <input
+                    data-testid="scan-residual-input"
+                    value={uploadScanResidualMm}
+                    onChange={(e) => setUploadScanResidualMm(e.target.value)}
+                    placeholder="optional"
+                    style={{ width: "100%", marginTop: 4, padding: 5, background: "#0A0D12", color: "#F3F5F8", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 4 }}
+                  />
+                </label>
+                <label style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 6, paddingBottom: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={uploadAssumeRegistered}
+                    onChange={(e) => setUploadAssumeRegistered(e.target.checked)}
+                  />
+                  Pre-registered
+                </label>
+              </div>
+            )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               <label style={{ fontSize: 12 }}>
                 Project ID (optional):

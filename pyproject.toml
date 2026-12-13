@@ -51,6 +51,7 @@ target-version = "py311"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [
+    ".",
     "packages/core_bim/src",
     "packages/geometry/src",
     "packages/measurement/src",

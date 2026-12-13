@@ -108,6 +108,11 @@ export function AuditPanel({
 
   const hasPendingToleranceDraft =
     pendingRerun || allowedOffsetMm !== payload.allowed_offset_mm;
+  const isDiagnosticUnverifiedScan = Boolean(
+    payload.lidar_report &&
+      payload.lidar_report.registration_status !== "verified" &&
+      payload.lidar_report.registration_status !== "assumed_external"
+  );
 
   return (
     <aside className="sidebar">
@@ -187,6 +192,50 @@ export function AuditPanel({
             </div>
           )}
 
+        {payload.lidar_report && (
+          <div
+            data-testid="lidar-diagnostic-banner"
+            className="mono"
+            style={{
+              marginTop: 8,
+              padding: "8px 10px",
+              fontSize: 10,
+              lineHeight: 1.5,
+              background: isDiagnosticUnverifiedScan
+                ? "rgba(239, 68, 68, 0.12)"
+                : "rgba(56, 189, 248, 0.10)",
+              border: isDiagnosticUnverifiedScan
+                ? "1px solid rgba(239, 68, 68, 0.40)"
+                : "1px solid rgba(56, 189, 248, 0.35)",
+              borderRadius: 6,
+              color: isDiagnosticUnverifiedScan ? "#FCA5A5" : "#BAE6FD",
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 2 }}>
+              {isDiagnosticUnverifiedScan
+                ? `DIAGNOSTIC PREVIEW (UNVERIFIED POSE · ${payload.lidar_report.registration_status.toUpperCase()})`
+                : `LIDAR DIAGNOSTICS (${payload.lidar_report.registration_status.toUpperCase()})`}
+            </div>
+            <div>
+              Points: {payload.lidar_report.cleaned_point_count}/{payload.lidar_report.raw_point_count} · Scale:{" "}
+              {payload.lidar_report.unit_scale_to_m} · RMSE:{" "}
+              {payload.lidar_report.registration_rmse_mm !== null
+                ? `${payload.lidar_report.registration_rmse_mm.toFixed(2)} mm`
+                : "unknown"}
+            </div>
+            <div>
+              Planes: {payload.lidar_report.planes_extracted} · Fitted: {payload.lidar_report.cylinders_fitted} ·
+              Matched: {payload.lidar_report.matched_pipes} · Ambig: {payload.lidar_report.ambiguous_cylinders} ·
+              Unmatched design: {payload.lidar_report.unmatched_design_pipes.length}
+            </div>
+            {isDiagnosticUnverifiedScan && (
+              <div style={{ marginTop: 3, color: "#FCD34D" }}>
+                Approvals disabled until independent structural registration support is verified.
+              </div>
+            )}
+          </div>
+        )}
+
         <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
           {[
             ["all", "All"],
@@ -219,7 +268,8 @@ export function AuditPanel({
             selectedFindingRef.findingId === f.finding_id &&
             (!isDuplicateId || selectedFindingRef.index === originalIndex);
           const decision = !isDuplicateId ? decisionsByFinding.get(f.finding_id) : undefined;
-          const decisionsBlocked = hasPendingToleranceDraft || isDuplicateId;
+          const decisionsBlocked =
+            hasPendingToleranceDraft || isDuplicateId || isDiagnosticUnverifiedScan;
           return (
             <div
               key={`${f.finding_id}::${originalIndex}`}

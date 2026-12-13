@@ -298,6 +298,7 @@ def test_end_to_end_raw_lidar_scan_and_ifc_through_api_to_audit_and_excel(
             "rates_json": json.dumps(rates_payload),
             "allowed_offset_mm": "15.0",
             "assume_registered": "true",
+            "registration_residual_mm": "2.0",
             "voxel_size_m": "0.0",
         },
     )

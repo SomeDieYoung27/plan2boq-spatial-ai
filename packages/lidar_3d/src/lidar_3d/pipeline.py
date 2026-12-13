@@ -44,6 +44,7 @@ class LidarPipelineResult:
     evidence_id: str
     raw_point_count: int
     cleaned_point_count: int
+    unit_scale_to_m: float
     storey_elevations_m: List[float]
     registration: RegistrationResult
     registration_status: str  # "verified" | "assumed_external" | "underdetermined" | "no_independent_reference" | "failed"
@@ -59,8 +60,11 @@ class LidarPipelineResult:
             "evidence_id": self.evidence_id,
             "raw_point_count": self.raw_point_count,
             "cleaned_point_count": self.cleaned_point_count,
+            "unit_scale_to_m": self.unit_scale_to_m,
             "storey_elevations_m": self.storey_elevations_m,
             "registration_status": self.registration_status,
+            "registration_pose_observable": self.registration.pose_observable,
+            "registration_min_eig_ratio": round(self.registration.min_eig_ratio, 5),
             "registration_rmse_mm": (
                 round(self.registration.rmse_mm, 3) if math.isfinite(self.registration.rmse_mm) else None
             ),
@@ -170,15 +174,21 @@ def run_lidar_scan_pipeline(
                 converged=True,
             )
         else:
-            # Evaluate orthogonal surface residual AT the supplied transform against independent
-            # structural surfaces ONLY (ZERO ICP steps; unknown if no independent surface support!)
+            # Evaluate orthogonal surface residual AND 6-DOF pose observability AT the supplied
+            # transform against independent structural surfaces ONLY (ZERO ICP steps!).
             design_ref, design_nrm = sample_design_surface_with_normals(
                 graph, spacing_m=0.10, include_pipes=False
             )
-            rmse_probe, p95_probe, fit_probe, inl_probe = evaluate_surface_residual(
-                pts_world, design_ref, design_nrm, max_correspondence_dist_m=0.05, trim_fraction=0.70
+            src_nrm_world = normals_scan @ R_sw.T
+            rmse_probe, p95_probe, fit_probe, inl_probe, obs_ok, eig_ratio = evaluate_surface_residual(
+                pts_world,
+                design_ref,
+                design_nrm,
+                max_correspondence_dist_m=0.05,
+                trim_fraction=0.70,
+                source_normals=src_nrm_world,
             )
-            if rmse_probe is not None:
+            if rmse_probe is not None and obs_ok:
                 reg_res_mm = round(rmse_probe, 3)
                 reg_status = "verified"
                 reg = RegistrationResult(
@@ -189,19 +199,25 @@ def run_lidar_scan_pipeline(
                     inlier_count=inl_probe,
                     iterations=0,
                     converged=True,
+                    pose_observable=True,
+                    min_eig_ratio=eig_ratio,
                 )
             else:
-                # NEVER invent a synthetic 2.0 mm residual when independent surface support is absent!
+                # Either zero independent references OR matched surfaces do not constrain all 6 DOF
+                # (e.g., floor alone leaves lateral translation unobservable!): report diagnostic
+                # residual, withhold certifying uncertainty, and route Mode C to review!
                 reg_res_mm = None
                 reg_status = "no_independent_reference" if len(design_ref) == 0 else "underdetermined"
                 reg = RegistrationResult(
                     transform=tf_scan_to_world,
-                    rmse_mm=float("inf"),
-                    p95_residual_mm=float("inf"),
+                    rmse_mm=rmse_probe if rmse_probe is not None else float("inf"),
+                    p95_residual_mm=p95_probe if p95_probe is not None else float("inf"),
                     fitness=fit_probe,
                     inlier_count=inl_probe,
                     iterations=0,
                     converged=False,
+                    pose_observable=False,
+                    min_eig_ratio=eig_ratio,
                 )
     else:
         design_ref, design_nrm = sample_design_surface_with_normals(
@@ -222,6 +238,8 @@ def run_lidar_scan_pipeline(
                 inlier_count=0,
                 iterations=0,
                 converged=False,
+                pose_observable=False,
+                min_eig_ratio=0.0,
             )
         else:
             if len(plane_idx) >= 50:
@@ -234,7 +252,6 @@ def run_lidar_scan_pipeline(
                 reg_source_nrm = normals_scan
 
             if not check_registration_constraints(reg_source_nrm):
-                # Scan itself lacks 3-axis planar constraints (e.g., only a horizontal floor visible)
                 tf_scan_to_world = init_transform or SE3.identity()
                 R_sw, t_sw = tf_scan_to_world.as_numpy()
                 pts_world = (pts @ R_sw.T) + t_sw[None, :]
@@ -248,6 +265,8 @@ def run_lidar_scan_pipeline(
                     inlier_count=0,
                     iterations=0,
                     converged=False,
+                    pose_observable=False,
+                    min_eig_ratio=0.0,
                 )
             else:
                 reg = register_icp(
@@ -262,9 +281,15 @@ def run_lidar_scan_pipeline(
                 )
                 R_sw, t_sw = reg.transform.as_numpy()
                 pts_world = (pts @ R_sw.T) + t_sw[None, :]
-                if reg.converged and math.isfinite(reg.rmse_mm) and reg.inlier_count >= 20:
+                # CRITICAL: Verify pose observability strictly on FINAL matched structural inliers!
+                # Unmatched distant walls (e.g., 15 m away) satisfy pre-ICP normal checks but contribute
+                # zero final correspondences and must NOT certify lateral alignment!
+                if reg.converged and reg.pose_observable and math.isfinite(reg.rmse_mm) and reg.inlier_count >= 20:
                     reg_res_mm = round(reg.rmse_mm, 3)
                     reg_status = "verified"
+                elif not reg.pose_observable:
+                    reg_res_mm = None
+                    reg_status = "underdetermined"
                 else:
                     reg_res_mm = None
                     reg_status = "failed"
@@ -449,6 +474,7 @@ def run_lidar_scan_pipeline(
         evidence_id=resolved_evidence_id,
         raw_point_count=raw_count,
         cleaned_point_count=cleaned_count,
+        unit_scale_to_m=float(unit_scale_to_m),
         storey_elevations_m=storey_elevs,
         registration=reg,
         registration_status=reg_status,

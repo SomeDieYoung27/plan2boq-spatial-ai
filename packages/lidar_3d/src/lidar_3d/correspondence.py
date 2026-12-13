@@ -134,10 +134,13 @@ def match_cylinders_to_design(
 
         for row_i, fi in enumerate(unambig_fit_indices):
             cands = candidates_per_fit[fi]
-            best_cost = cands[0][1]
-            # Explicit unmatched option: never force a cylinder onto a secondary design asset
-            # more than 100 mm worse than its preferred candidate (e.g., two fragments of one pipe!)
-            unmatch_cost = min(max_match_lateral_mm, best_cost + 100.0)
+            best_aid, best_cost = cands[0][0], cands[0][1]
+            best_diam_mm = 2000.0 * design_world[best_aid].radius_m
+            # Scale the explicit unmatched gate to pipe diameter (max(25 mm, 0.5 * OD)):
+            # protects dense small-bore service racks (e.g. 60 mm OD pipes 80 mm apart) so a second
+            # collinear fragment of Pipe A is never forced onto neighboring Pipe B!
+            reassignment_margin = max(25.0, 0.5 * best_diam_mm)
+            unmatch_cost = min(max_match_lateral_mm, best_cost + reassignment_margin)
             cost_matrix[row_i, n_des + row_i] = unmatch_cost
             for aid, cost, lat_mm, ov_m, r_diff_mm in cands:
                 col_j = d_index[aid]

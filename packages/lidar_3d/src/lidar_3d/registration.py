@@ -66,6 +66,8 @@ class RegistrationResult:
     inlier_count: int
     iterations: int
     converged: bool
+    pose_observable: bool = True
+    min_eig_ratio: float = 0.0
 
 
 def solve_rigid_svd(src: np.ndarray, dst: np.ndarray) -> SE3:
@@ -203,37 +205,89 @@ def evaluate_surface_residual(
     max_correspondence_dist_m: float = 0.05,
     trim_fraction: float = 0.70,
     min_inliers: int = 20,
-) -> Tuple[Optional[float], Optional[float], float, int]:
-    """Evaluate orthogonal point-to-surface residual AT the exact supplied world pose
-    (ZERO ICP motion!). Returns ``(rmse_mm, p95_mm, fitness, inlier_count)``, with ``None``
-    residuals when fewer than ``min_inliers`` points match independent design surfaces."""
+    source_normals: Optional[np.ndarray] = None,
+) -> Tuple[Optional[float], Optional[float], float, int, bool, float]:
+    """Evaluate orthogonal point-to-surface residual AND 6-DOF pose observability AT the exact
+    supplied world pose (ZERO ICP motion!).
+
+    Returns ``(rmse_mm, p95_mm, fitness, inlier_count, pose_observable, min_eig_ratio)``,
+    computing observability strictly from the FINAL matched, normal-compatible, trimmed structural
+    inliers (never from unmatched distant surfaces).
+    """
     pts = np.asarray(points_world, dtype=np.float64)
     tgt = np.asarray(target_pts, dtype=np.float64)
     nrm = np.asarray(target_normals, dtype=np.float64)
     if len(pts) == 0 or len(tgt) < 3:
-        return None, None, 0.0, 0
+        return None, None, 0.0, 0, False, 0.0
     tree = cKDTree(tgt)
     dists, idx = tree.query(pts, k=1)
     within = dists <= max_correspondence_dist_m
+    if source_normals is not None and len(source_normals) == len(pts):
+        sn = np.asarray(source_normals, dtype=np.float64)
+        within = within & (np.abs(np.sum(sn * nrm[idx], axis=1)) >= 0.70)
     fitness = float(np.mean(within))
     valid_src = np.nonzero(within)[0]
     if len(valid_src) < min_inliers:
-        return None, None, fitness, int(len(valid_src))
+        return None, None, fitness, int(len(valid_src)), False, 0.0
     surf_dists = np.abs(np.sum((pts[valid_src] - tgt[idx[valid_src]]) * nrm[idx[valid_src]], axis=1))
     keep_n = max(min_inliers, int(math.floor(len(surf_dists) * min(1.0, max(0.2, trim_fraction)))))
     keep_n = min(keep_n, len(surf_dists))
-    trimmed = np.sort(surf_dists)[:keep_n]
+    order = np.argsort(surf_dists)[:keep_n]
+    trimmed = surf_dists[order]
+    matched_pts = pts[valid_src[order]]
+    matched_nrm = nrm[idx[valid_src[order]]]
+    obs_ok, eig_ratio = check_pose_observability(matched_pts, matched_nrm)
     rmse_mm = float(math.sqrt(float(np.mean(trimmed ** 2)))) * 1000.0
     p95_mm = float(np.percentile(trimmed, 95)) * 1000.0
-    return rmse_mm, p95_mm, fitness, int(len(trimmed))
+    return rmse_mm, p95_mm, fitness, int(len(trimmed)), obs_ok, eig_ratio
+
+
+def check_pose_observability(
+    matched_points: np.ndarray,
+    matched_normals: np.ndarray,
+    min_eig_ratio: float = 0.01,
+) -> Tuple[bool, float]:
+    """Check whether the ACTUAL matched structural correspondences constrain all 6 rigid pose DOF
+    (3 translations + 3 rotations) using the undamped, scene-scaled pose Jacobian ``J^T J``.
+
+    A single horizontal floor slab leaves lateral X/Y translation and yaw unconstrained and
+    returns ``(False, 0.0)``; matched floor + two perpendicular walls returns ``(True, ratio)``.
+    """
+    pts = np.asarray(matched_points, dtype=np.float64)
+    nrm = np.asarray(matched_normals, dtype=np.float64)
+    if len(pts) < 20 or len(nrm) != len(pts):
+        return False, 0.0
+
+    # 1. Pure 3-axis translation normal matrix N^T N
+    ntn = nrm.T @ nrm
+    t_eigs = np.linalg.eigvalsh(ntn)
+    t_max = float(t_eigs[-1])
+    if t_max <= 1e-9:
+        return False, 0.0
+    t_ratio = float(t_eigs[0]) / t_max
+    if t_ratio < min_eig_ratio:
+        return False, t_ratio
+
+    # 2. Full 6-DOF undamped pose Jacobian scaled by characteristic scene radius
+    centered = pts - pts.mean(axis=0, keepdims=True)
+    scale = max(float(np.mean(np.linalg.norm(centered, axis=1))), 1.0)
+    rot_cols = np.cross(centered, nrm) / scale
+    J = np.hstack([rot_cols, nrm])  # (K, 6)
+    H = J.T @ J
+    h_eigs = np.linalg.eigvalsh(H)
+    h_max = float(h_eigs[-1])
+    if h_max <= 1e-9:
+        return False, 0.0
+    h_ratio = float(h_eigs[0]) / h_max
+    eff_ratio = min(t_ratio, h_ratio)
+    return (t_ratio >= min_eig_ratio and h_ratio >= min_eig_ratio * 0.1), eff_ratio
 
 
 def check_registration_constraints(
     inlier_normals: np.ndarray,
     min_eig_ratio: float = 0.01,
 ) -> bool:
-    """Verify the undamped translation normal matrix ``N^T N`` constrains all 3 spatial axes
-    (a single horizontal floor slab leaves in-plane X/Y unconstrained and returns False)."""
+    """Verify the undamped translation normal matrix ``N^T N`` constrains all 3 spatial axes."""
     if len(inlier_normals) < 12:
         return False
     ntn = inlier_normals.T @ inlier_normals
@@ -359,7 +413,7 @@ def register_icp(
                 break
         converged = stage_conv
 
-    # Final orthogonal point-to-surface residual evaluation on converged transform
+    # Final orthogonal point-to-surface residual AND 6-DOF pose observability on ACTUAL final matches!
     final_pts = (src @ R_tot.T) + t_tot[None, :]
     final_dists, final_idx = tree.query(final_pts, k=1)
     within = final_dists <= max_correspondence_dist_m
@@ -370,6 +424,8 @@ def register_icp(
             within = compat
     fitness = float(np.mean(within))
     valid_src_idx = np.nonzero(within)[0]
+    pose_observable = False
+    min_eig_ratio = 0.0
     if len(valid_src_idx) >= 3:
         if tgt_normals is not None:
             surf_dists = np.abs(
@@ -382,10 +438,15 @@ def register_icp(
         else:
             surf_dists = final_dists[valid_src_idx]
         keep_n = max(3, int(math.floor(len(surf_dists) * min(1.0, max(0.2, trim_fraction)))))
-        trimmed = np.sort(surf_dists)[:keep_n]
+        order = np.argsort(surf_dists)[:keep_n]
+        trimmed = surf_dists[order]
         rmse_mm = float(math.sqrt(float(np.mean(trimmed ** 2)))) * 1000.0
         p95_mm = float(np.percentile(trimmed, 95)) * 1000.0
         inlier_count = int(len(trimmed))
+        if tgt_normals is not None:
+            matched_pts = final_pts[valid_src_idx[order]]
+            matched_nrm = tgt_normals[final_idx[valid_src_idx[order]]]
+            pose_observable, min_eig_ratio = check_pose_observability(matched_pts, matched_nrm)
     else:
         rmse_mm = float("inf")
         p95_mm = float("inf")
@@ -399,4 +460,6 @@ def register_icp(
         inlier_count=inlier_count,
         iterations=iters,
         converged=converged,
+        pose_observable=pose_observable,
+        min_eig_ratio=min_eig_ratio,
     )

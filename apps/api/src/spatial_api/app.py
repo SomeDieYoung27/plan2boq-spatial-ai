@@ -3,6 +3,7 @@ deterministic Modes A/B/C verification, revision-scoped ReviewerDecisions & run-
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -321,6 +322,22 @@ async def audit_uploaded_ifc_and_lidar_scan(
 ) -> Dict[str, Any]:
     """End-to-end Phase 2A commercial pipeline: upload IFC4 design + raw LiDAR scan (.ply/.las/.xyz)
     -> preprocess -> ICP register -> RANSAC plane/cylinder fit -> correspondence -> Mode A/B/C audit."""
+    # Validate numeric metadata BEFORE parsing either file (consistent with /rerun 1-100 mm policy!)
+    if not math.isfinite(unit_scale_to_m) or unit_scale_to_m <= 0.0:
+        raise HTTPException(status_code=422, detail="unit_scale_to_m must be a finite positive number.")
+    if not math.isfinite(allowed_offset_mm) or not (1.0 <= allowed_offset_mm <= 100.0):
+        raise HTTPException(
+            status_code=422, detail="allowed_offset_mm must be finite and within [1.0, 100.0] mm."
+        )
+    if registration_residual_mm is not None and (
+        not math.isfinite(registration_residual_mm) or registration_residual_mm < 0.0
+    ):
+        raise HTTPException(
+            status_code=422, detail="registration_residual_mm must be finite and non-negative."
+        )
+    if not math.isfinite(voxel_size_m) or voxel_size_m < 0.0:
+        raise HTTPException(status_code=422, detail="voxel_size_m must be finite and non-negative.")
+
     if not ifc_file.filename or not ifc_file.filename.lower().endswith(".ifc"):
         raise HTTPException(status_code=400, detail="Please upload a valid .ifc file.")
     if not scan_file.filename or not scan_file.filename.lower().endswith(

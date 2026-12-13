@@ -30,6 +30,46 @@ export interface UploadAuditPackageOptions {
   allowedOffsetMm: number;
 }
 
+export interface UploadIfcScanPackageOptions {
+  ifcFile: File;
+  scanFile: File;
+  projectId?: string;
+  designRevision?: string;
+  submittedBoqJson?: string;
+  ratesJson?: string;
+  allowedOffsetMm: number;
+  unitScaleToM: number;
+  assumeRegistered: boolean;
+  registrationResidualMm?: string;
+}
+
+export async function uploadIfcAndScanPackage(
+  opts: UploadIfcScanPackageOptions
+): Promise<AuditRunPayload> {
+  const form = new FormData();
+  form.append("ifc_file", opts.ifcFile);
+  form.append("scan_file", opts.scanFile);
+  form.append("allowed_offset_mm", String(opts.allowedOffsetMm));
+  form.append("unit_scale_to_m", String(opts.unitScaleToM));
+  form.append("assume_registered", String(opts.assumeRegistered));
+  if (opts.projectId?.trim()) form.append("project_id", opts.projectId.trim());
+  if (opts.designRevision?.trim()) form.append("design_revision", opts.designRevision.trim());
+  if (opts.submittedBoqJson?.trim()) form.append("submitted_boq_json", opts.submittedBoqJson.trim());
+  if (opts.ratesJson?.trim()) form.append("rates_json", opts.ratesJson.trim());
+  if (opts.registrationResidualMm?.trim()) {
+    form.append("registration_residual_mm", opts.registrationResidualMm.trim());
+  }
+
+  const res = await fetch(`${API_BASE}/api/v1/audit/ifc-scan`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`IFC + LiDAR scan upload failed (${res.status}): ${await res.text()}`);
+  }
+  return res.json();
+}
+
 export async function uploadIfcAuditPackage(
   opts: UploadAuditPackageOptions
 ): Promise<AuditRunPayload> {

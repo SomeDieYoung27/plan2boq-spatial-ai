@@ -131,12 +131,41 @@ export interface IngestReport {
   validation_errors: string[];
 }
 
+export interface LidarReport {
+  capture_id: string;
+  scan_frame_id: string;
+  evidence_id: string;
+  raw_point_count: number;
+  cleaned_point_count: number;
+  unit_scale_to_m: number;
+  storey_elevations_m: number[];
+  registration_status:
+    | "verified"
+    | "assumed_external"
+    | "underdetermined"
+    | "no_independent_reference"
+    | "failed";
+  registration_pose_observable: boolean;
+  registration_min_eig_ratio: number;
+  registration_rmse_mm: number | null;
+  registration_p95_mm: number | null;
+  registration_fitness: number;
+  registration_converged: boolean;
+  planes_extracted: number;
+  cylinders_fitted: number;
+  matched_pipes: number;
+  ambiguous_cylinders: number;
+  unmatched_cylinders: number;
+  unmatched_design_pipes: string[];
+}
+
 export interface AuditRunPayload {
   run_id: string;
   project_id: string;
   design_revision: string;
   allowed_offset_mm: number;
   ingest_report: IngestReport | null;
+  lidar_report?: LidarReport | null;
   audit_report: AuditReport;
   scene: SceneData;
   has_observations: boolean;
