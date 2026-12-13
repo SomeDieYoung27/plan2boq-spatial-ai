@@ -26,6 +26,8 @@ from .preprocess import (
 )
 from .registration import (
     RegistrationResult,
+    check_registration_constraints,
+    evaluate_surface_residual,
     register_icp,
     sample_design_surface_points,
     sample_design_surface_with_normals,
@@ -44,6 +46,7 @@ class LidarPipelineResult:
     cleaned_point_count: int
     storey_elevations_m: List[float]
     registration: RegistrationResult
+    registration_status: str  # "verified" | "assumed_external" | "underdetermined" | "no_independent_reference" | "failed"
     planes: List[FittedPlane]
     cylinders_world: List[FittedCylinder]
     correspondence: CorrespondenceResult
@@ -57,8 +60,15 @@ class LidarPipelineResult:
             "raw_point_count": self.raw_point_count,
             "cleaned_point_count": self.cleaned_point_count,
             "storey_elevations_m": self.storey_elevations_m,
-            "registration_rmse_mm": round(self.registration.rmse_mm, 3),
-            "registration_p95_mm": round(self.registration.p95_residual_mm, 3),
+            "registration_status": self.registration_status,
+            "registration_rmse_mm": (
+                round(self.registration.rmse_mm, 3) if math.isfinite(self.registration.rmse_mm) else None
+            ),
+            "registration_p95_mm": (
+                round(self.registration.p95_residual_mm, 3)
+                if math.isfinite(self.registration.p95_residual_mm)
+                else None
+            ),
             "registration_fitness": round(self.registration.fitness, 4),
             "registration_converged": self.registration.converged,
             "planes_extracted": len(self.planes),
@@ -76,8 +86,8 @@ def run_lidar_scan_pipeline(
     source_id: str = "uploaded_scan.ply",
     source_revision: str = "SCAN-01",
     capture_id: str = "cap-lidar-01",
-    scan_frame_id: str = "scan_lidar_01",
-    evidence_id: str = "ev-lidar-scan-01",
+    scan_frame_id: Optional[str] = None,
+    evidence_id: Optional[str] = None,
     unit_scale_to_m: float = 1.0,
     voxel_size_m: Optional[float] = 0.015,
     sor_std_ratio: float = 2.0,
@@ -90,9 +100,17 @@ def run_lidar_scan_pipeline(
     cylinder_min_inliers: int = 50,
     seed: int = 42,
 ) -> LidarPipelineResult:
-    """Ingest a raw 3D LiDAR point cloud, register it to the DesignGraph, extract planes &
-    cylinders via RANSAC + LM, match pipes, and return an updated `AssetIdentityGraph` with
-    real `Evidence`, `CoordinateFrame`, and `ObservationGraph` (zero preconstructed observations)."""
+    """Ingest a raw 3D LiDAR point cloud, register it against independent structural design
+    surfaces, extract planes & cylinders via RANSAC + SciPy TRF nonlinear least squares, match
+    pipes, and return an updated `AssetIdentityGraph` with immutable capture-scoped lineage."""
+    # Capture-scoped immutable defaults prevent a second epoch (T2) from mutating T1's frame/evidence!
+    resolved_frame_id = scan_frame_id or f"scan_{capture_id}"
+    resolved_evidence_id = evidence_id or f"ev-lidar-{capture_id}"
+
+    # Reject duplicate capture_id up front so historical epochs are immutable
+    if any(og.capture_id == capture_id for og in graph.observations):
+        raise ValueError(f"Duplicate capture_id {capture_id!r} already exists in graph; historical captures are immutable.")
+
     # 1. Load raw point cloud
     if isinstance(scan, PointCloud):
         cloud = scan
@@ -114,9 +132,7 @@ def run_lidar_scan_pipeline(
         pts, _ = statistical_outlier_removal(pts, nb_neighbors=min(16, len(pts) - 1), std_ratio=sor_std_ratio)
     cleaned_count = len(pts)
 
-    # 3. Peel off structural planes (floor, ceiling, walls) FIRST in scan frame (SE(3)-invariant!).
-    # Registering planar structural points against fixed design structure prevents dense or
-    # displaced MEP piping from biasing the room's rigid SE(3) alignment!
+    # 3. Peel off genuine 2D structural planes (floor, ceiling, walls) FIRST in scan frame (SE(3)-invariant!).
     normals_scan = estimate_normals(pts, k=min(16, max(3, len(pts) - 1)))
     eff_plane_min = min(plane_min_inliers, max(35, len(pts) // 60))
     planes_scan, non_plane_idx = extract_planes_ransac(
@@ -132,67 +148,126 @@ def run_lidar_scan_pipeline(
         else np.zeros(0, dtype=np.int64)
     )
 
-    # 4. Registration (scan_frame -> world)
+    # 4. Registration (scan_frame -> world) STRICTLY against independent structural references
+    # (NEVER align an inspected pipe onto itself and hide its own installation defect!)
+    reg_res_mm: Optional[float] = None
+    reg_status = "failed"
+
     if assume_registered:
         tf_scan_to_world = init_transform or SE3.identity()
         R_sw, t_sw = tf_scan_to_world.as_numpy()
         pts_world = (pts @ R_sw.T) + t_sw[None, :]
         if known_registration_residual_mm is not None:
-            reg_rmse = float(known_registration_residual_mm)
-            reg_p95 = reg_rmse
-            reg_fit = 1.0
+            reg_res_mm = float(known_registration_residual_mm)
+            reg_status = "assumed_external"
+            reg = RegistrationResult(
+                transform=tf_scan_to_world,
+                rmse_mm=reg_res_mm,
+                p95_residual_mm=reg_res_mm,
+                fitness=1.0,
+                inlier_count=cleaned_count,
+                iterations=0,
+                converged=True,
+            )
         else:
-            design_ref = sample_design_surface_points(graph, spacing_m=0.10, include_pipes=True)
-            if len(design_ref) >= 10:
-                probe = register_icp(
-                    pts_world,
-                    design_ref,
-                    init_transform=SE3.identity(),
-                    max_correspondence_dist_m=0.05,
-                    max_iters=1,
-                    trim_fraction=0.70,
+            # Evaluate orthogonal surface residual AT the supplied transform against independent
+            # structural surfaces ONLY (ZERO ICP steps; unknown if no independent surface support!)
+            design_ref, design_nrm = sample_design_surface_with_normals(
+                graph, spacing_m=0.10, include_pipes=False
+            )
+            rmse_probe, p95_probe, fit_probe, inl_probe = evaluate_surface_residual(
+                pts_world, design_ref, design_nrm, max_correspondence_dist_m=0.05, trim_fraction=0.70
+            )
+            if rmse_probe is not None:
+                reg_res_mm = round(rmse_probe, 3)
+                reg_status = "verified"
+                reg = RegistrationResult(
+                    transform=tf_scan_to_world,
+                    rmse_mm=rmse_probe,
+                    p95_residual_mm=p95_probe if p95_probe is not None else rmse_probe,
+                    fitness=fit_probe,
+                    inlier_count=inl_probe,
+                    iterations=0,
+                    converged=True,
                 )
-                reg_rmse = probe.rmse_mm if math.isfinite(probe.rmse_mm) else 2.0
-                reg_p95 = probe.p95_residual_mm if math.isfinite(probe.p95_residual_mm) else reg_rmse
-                reg_fit = max(probe.fitness, 0.5)
             else:
-                reg_rmse, reg_p95, reg_fit = 2.0, 2.0, 1.0
-        reg = RegistrationResult(
-            transform=tf_scan_to_world,
-            rmse_mm=reg_rmse,
-            p95_residual_mm=reg_p95,
-            fitness=reg_fit,
-            inlier_count=cleaned_count,
-            iterations=0,
-            converged=True,
-        )
+                # NEVER invent a synthetic 2.0 mm residual when independent surface support is absent!
+                reg_res_mm = None
+                reg_status = "no_independent_reference" if len(design_ref) == 0 else "underdetermined"
+                reg = RegistrationResult(
+                    transform=tf_scan_to_world,
+                    rmse_mm=float("inf"),
+                    p95_residual_mm=float("inf"),
+                    fitness=fit_probe,
+                    inlier_count=inl_probe,
+                    iterations=0,
+                    converged=False,
+                )
     else:
         design_ref, design_nrm = sample_design_surface_with_normals(
             graph, spacing_m=0.10, include_pipes=False
         )
-        if len(design_ref) < 3:
-            raise ValueError("DesignGraph contains no sampleable geometry for ICP registration")
-        if len(plane_idx) >= 50:
-            reg_source = pts[plane_idx]
-            # Use crisp fitted plane normals for each structural plane inlier (zero corner noise!)
-            reg_source_nrm = np.vstack(
-                [np.tile(pl.normal, (len(pl.inlier_indices), 1)) for pl in planes_scan]
+        if len(design_ref) < 12 or not check_registration_constraints(design_nrm):
+            # Pipe-only or single-plane design: cannot distinguish scanner pose from pipe error!
+            tf_scan_to_world = init_transform or SE3.identity()
+            R_sw, t_sw = tf_scan_to_world.as_numpy()
+            pts_world = (pts @ R_sw.T) + t_sw[None, :]
+            reg_res_mm = None
+            reg_status = "no_independent_reference"
+            reg = RegistrationResult(
+                transform=tf_scan_to_world,
+                rmse_mm=float("inf"),
+                p95_residual_mm=float("inf"),
+                fitness=0.0,
+                inlier_count=0,
+                iterations=0,
+                converged=False,
             )
         else:
-            reg_source = pts
-            reg_source_nrm = normals_scan
-        reg = register_icp(
-            source_pts=reg_source,
-            target_pts=design_ref,
-            init_transform=init_transform,
-            max_correspondence_dist_m=0.60,
-            max_iters=80,
-            trim_fraction=0.80,
-            target_normals=design_nrm,
-            source_normals=reg_source_nrm,
-        )
-        R_sw, t_sw = reg.transform.as_numpy()
-        pts_world = (pts @ R_sw.T) + t_sw[None, :]
+            if len(plane_idx) >= 50:
+                reg_source = pts[plane_idx]
+                reg_source_nrm = np.vstack(
+                    [np.tile(pl.normal, (len(pl.inlier_indices), 1)) for pl in planes_scan]
+                )
+            else:
+                reg_source = pts
+                reg_source_nrm = normals_scan
+
+            if not check_registration_constraints(reg_source_nrm):
+                # Scan itself lacks 3-axis planar constraints (e.g., only a horizontal floor visible)
+                tf_scan_to_world = init_transform or SE3.identity()
+                R_sw, t_sw = tf_scan_to_world.as_numpy()
+                pts_world = (pts @ R_sw.T) + t_sw[None, :]
+                reg_res_mm = None
+                reg_status = "underdetermined"
+                reg = RegistrationResult(
+                    transform=tf_scan_to_world,
+                    rmse_mm=float("inf"),
+                    p95_residual_mm=float("inf"),
+                    fitness=0.0,
+                    inlier_count=0,
+                    iterations=0,
+                    converged=False,
+                )
+            else:
+                reg = register_icp(
+                    source_pts=reg_source,
+                    target_pts=design_ref,
+                    init_transform=init_transform,
+                    max_correspondence_dist_m=0.60,
+                    max_iters=80,
+                    trim_fraction=0.80,
+                    target_normals=design_nrm,
+                    source_normals=reg_source_nrm,
+                )
+                R_sw, t_sw = reg.transform.as_numpy()
+                pts_world = (pts @ R_sw.T) + t_sw[None, :]
+                if reg.converged and math.isfinite(reg.rmse_mm) and reg.inlier_count >= 20:
+                    reg_res_mm = round(reg.rmse_mm, 3)
+                    reg_status = "verified"
+                else:
+                    reg_res_mm = None
+                    reg_status = "failed"
 
     # Transform extracted planes into world coordinates & detect storey elevations
     R_sw, t_sw = reg.transform.as_numpy()
@@ -216,7 +291,7 @@ def run_lidar_scan_pipeline(
         )
     storey_elevs = detect_storey_elevations(pts_world)
 
-    # 5. Extract 3D pipe cylinders on remaining non-planar points (hybrid PCA/normal RANSAC + LM)
+    # 5. Extract 3D pipe cylinders on remaining non-planar points
     rem_pts = pts_world[non_plane_idx]
     cylinders_local, _ = extract_cylinders_ransac(
         rem_pts,
@@ -225,7 +300,6 @@ def run_lidar_scan_pipeline(
         min_inliers=cylinder_min_inliers,
         seed=seed,
     )
-    # Remap inlier indices back into `pts_world`
     cylinders_world = [
         FittedCylinder(
             geometry=fc.geometry,
@@ -238,67 +312,91 @@ def run_lidar_scan_pipeline(
         for fc in cylinders_local
     ]
 
-    # 7. Match fitted cylinders to DesignGraph pipe_run assets
+    # 6. Match fitted cylinders to DesignGraph pipe_run assets
     corr = match_cylinders_to_design(cylinders_world, graph)
 
-    # 8. Build traceable CoordinateFrame, Evidence, and ObservationGraph (in scan_frame coordinates!)
+    # 7. Build immutable capture-scoped CoordinateFrame, Evidence, and ObservationGraph
     tf_world_to_scan = reg.transform.inverse()
-    reg_res_mm = round(reg.rmse_mm, 3) if math.isfinite(reg.rmse_mm) else 999.0
-
-    # Overall evidence uncertainty combines registration residual with median cylinder radial RMSE
     med_radial_mm = (
         float(np.median([fc.radial_rmse_mm for fc in cylinders_world]))
         if cylinders_world
-        else 2.0
+        else None
     )
-    ev_unc_mm = round(max(0.5, math.hypot(med_radial_mm, min(reg_res_mm, 50.0))), 3)
+    ev_unc_mm = (
+        round(max(0.5, math.hypot(med_radial_mm if med_radial_mm is not None else 0.0, reg_res_mm)), 3)
+        if reg_res_mm is not None
+        else None
+    )
 
     scan_frame = CoordinateFrame(
-        frame_id=scan_frame_id,
+        frame_id=resolved_frame_id,
         parent_frame_id="world",
         transform_to_parent=reg.transform,
-        description=f"ICP-registered LiDAR scan frame ({source_id}, RMSE={reg_res_mm:.2f} mm)",
+        description=(
+            f"LiDAR scan frame ({source_id}, status={reg_status}, "
+            f"RMSE={'unknown' if reg_res_mm is None else f'{reg_res_mm:.2f} mm'})"
+        ),
     )
     scan_ev = Evidence(
-        evidence_id=evidence_id,
+        evidence_id=resolved_evidence_id,
         source_type="lidar",
         source_id=source_id,
         source_revision=source_revision,
         extraction_method="lidar_ransac",
-        confidence=round(min(0.99, max(0.5, reg.fitness)), 3),
+        confidence=round(min(0.99, max(0.1, reg.fitness)), 3),
         uncertainty_mm=ev_unc_mm,
-        coordinate_frame=scan_frame_id,
+        coordinate_frame=resolved_frame_id,
         timestamp=datetime.now(timezone.utc),
         status="active",
     )
+
+    # Guard against overwriting an existing frame or evidence with conflicting definitions!
+    existing_frames_by_id = {f.frame_id: f for f in graph.frames.frames}
+    if resolved_frame_id in existing_frames_by_id:
+        if existing_frames_by_id[resolved_frame_id].model_dump() != scan_frame.model_dump():
+            raise ValueError(
+                f"Conflicting duplicate coordinate frame {resolved_frame_id!r}; historical frames are immutable."
+            )
+        merged_frames = list(graph.frames.frames)
+    else:
+        merged_frames = [*graph.frames.frames, scan_frame]
+
+    existing_evs_by_id = {e.evidence_id: e for e in graph.evidence_store.items}
+    if resolved_evidence_id in existing_evs_by_id:
+        if existing_evs_by_id[resolved_evidence_id].model_dump() != scan_ev.model_dump():
+            raise ValueError(
+                f"Conflicting duplicate evidence {resolved_evidence_id!r}; historical evidence is immutable."
+            )
+        merged_evs = list(graph.evidence_store.items)
+    else:
+        merged_evs = [*graph.evidence_store.items, scan_ev]
 
     observations: List[Observation] = []
 
     for m in corr.matches:
         fc = cylinders_world[m.fitted_index]
-        # Store geometry in scan_frame so Mode C runs through the full FrameRegistry transform chain!
         cyl_in_scan = CylinderSegment3D(
             start=tf_world_to_scan.apply_point(fc.geometry.start),
             end=tf_world_to_scan.apply_point(fc.geometry.end),
             radius_m=fc.geometry.radius_m,
         )
-        # Honest combined 1-sigma metrology uncertainty (radial fit + ICP registration + partial-arc penalty)
         arc_factor = 1.0 if fc.angular_coverage_deg >= 150.0 else 1.5
-        obs_unc_mm = round(
-            max(0.5, math.hypot(fc.radial_rmse_mm * arc_factor, reg_res_mm)),
-            3,
+        obs_unc_mm = (
+            round(max(0.5, math.hypot(fc.radial_rmse_mm * arc_factor, reg_res_mm)), 3)
+            if reg_res_mm is not None
+            else None
         )
         observations.append(
             Observation(
                 observation_id=f"obs-cyl-{m.fitted_index:03d}",
                 matched_asset_id=m.asset_id,
                 geometry=cyl_in_scan,
-                coordinate_frame=scan_frame_id,
+                coordinate_frame=resolved_frame_id,
                 sensor_tier="survey_controlled",
                 uncertainty_mm=obs_unc_mm,
                 registration_residual_mm=reg_res_mm,
                 occlusion_ratio=round(max(0.0, 1.0 - fc.angular_coverage_deg / 360.0) * 0.4, 3),
-                evidence_ids=[evidence_id],
+                evidence_ids=[resolved_evidence_id],
             )
         )
 
@@ -309,18 +407,23 @@ def run_lidar_scan_pipeline(
             end=tf_world_to_scan.apply_point(fc.geometry.end),
             radius_m=fc.geometry.radius_m,
         )
+        obs_unc_mm = (
+            round(max(0.5, math.hypot(fc.radial_rmse_mm, reg_res_mm)), 3)
+            if reg_res_mm is not None
+            else None
+        )
+        # Note: `is_ambiguous` is a computed @property on Observation (never passed as an input field!)
         observations.append(
             Observation(
                 observation_id=f"obs-ambig-{amb.fitted_index:03d}",
                 matched_asset_id=None,
-                is_ambiguous=True,
                 candidate_asset_ids=list(amb.candidate_asset_ids),
                 geometry=cyl_in_scan,
-                coordinate_frame=scan_frame_id,
+                coordinate_frame=resolved_frame_id,
                 sensor_tier="survey_controlled",
-                uncertainty_mm=round(max(0.5, math.hypot(fc.radial_rmse_mm, reg_res_mm)), 3),
+                uncertainty_mm=obs_unc_mm,
                 registration_residual_mm=reg_res_mm,
-                evidence_ids=[evidence_id],
+                evidence_ids=[resolved_evidence_id],
             )
         )
 
@@ -330,32 +433,25 @@ def run_lidar_scan_pipeline(
         observations=observations,
     )
 
-    # Merge frame, evidence, and observation graph cleanly into updated AssetIdentityGraph
-    existing_frames = [f for f in graph.frames.frames if f.frame_id != scan_frame_id]
-    existing_frames.append(scan_frame)
-    existing_evs = [e for e in graph.evidence_store.items if e.evidence_id != evidence_id]
-    existing_evs.append(scan_ev)
-    existing_obs = [og for og in graph.observations if og.capture_id != capture_id]
-    existing_obs.append(obs_graph)
-
     updated_graph = AssetIdentityGraph.model_validate(
         {
             **graph.model_dump(),
-            "frames": FrameRegistry(frames=existing_frames).model_dump(),
-            "evidence_store": EvidenceStore(items=existing_evs).model_dump(),
-            "observations": [og.model_dump() for og in existing_obs],
+            "frames": FrameRegistry(frames=merged_frames).model_dump(),
+            "evidence_store": EvidenceStore(items=merged_evs).model_dump(),
+            "observations": [*[og.model_dump() for og in graph.observations], obs_graph.model_dump()],
         }
     )
 
     return LidarPipelineResult(
         graph=updated_graph,
         capture_id=capture_id,
-        scan_frame_id=scan_frame_id,
-        evidence_id=evidence_id,
+        scan_frame_id=resolved_frame_id,
+        evidence_id=resolved_evidence_id,
         raw_point_count=raw_count,
         cleaned_point_count=cleaned_count,
         storey_elevations_m=storey_elevs,
         registration=reg,
+        registration_status=reg_status,
         planes=planes,
         cylinders_world=cylinders_world,
         correspondence=corr,

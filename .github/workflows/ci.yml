@@ -15,8 +15,8 @@ jobs:
           python-version: "3.12"
       - name: Sync locked workspace dependencies
         run: uv sync --frozen --dev
-      - name: Run full pytest suite + all Phase 0, 0.1, 1, 1.1 & 1.2 review regressions
-        run: uv run pytest -v tests docs/reviews/phase-0 docs/reviews/phase-1 docs/reviews/phase-1.1 docs/reviews/phase-1.2
+      - name: Run full pytest suite + all Phase 0, 0.1, 1, 1.1, 1.2, 1.3 & 2A review regressions
+        run: uv run pytest -v tests docs/reviews/phase-0 docs/reviews/phase-1 docs/reviews/phase-1.1 docs/reviews/phase-1.2 docs/reviews/phase-2a
       - name: Verify Phase 0.1 CLI exit gate (strict manifest & IFC4 check)
         run: uv run python -m audit_engine.cli --out outputs/ci_sample --seed 42
 

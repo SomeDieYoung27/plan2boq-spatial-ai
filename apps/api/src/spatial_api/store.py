@@ -19,7 +19,7 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 import numpy as np
@@ -75,6 +75,7 @@ class AuditRunRecord:
     report: AuditReport
     point_cloud_xyz: Optional[np.ndarray] = None
     ingest_report: Optional[IfcIngestReport] = None
+    lidar_report: Optional[Dict[str, Any]] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def finding_fingerprints(self) -> Dict[str, str]:
@@ -108,11 +109,16 @@ class AuditSessionStore:
                     bundle_json TEXT NOT NULL,
                     report_json TEXT NOT NULL,
                     ingest_report_json TEXT,
+                    lidar_report_json TEXT,
                     point_cloud_json TEXT,
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            # Safe schema upgrade for any existing SQLite DB created prior to Phase 2A.1
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(audit_runs)").fetchall()}
+            if "lidar_report_json" not in cols:
+                conn.execute("ALTER TABLE audit_runs ADD COLUMN lidar_report_json TEXT")
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_runs_project
@@ -150,6 +156,11 @@ class AuditSessionStore:
             if row["ingest_report_json"]
             else None
         )
+        lidar_report = (
+            json.loads(row["lidar_report_json"])
+            if "lidar_report_json" in row.keys() and row["lidar_report_json"]
+            else None
+        )
         point_cloud_xyz = None
         if row["point_cloud_json"]:
             arr = np.asarray(json.loads(row["point_cloud_json"]), dtype=np.float64)
@@ -166,6 +177,7 @@ class AuditSessionStore:
             report=report,
             point_cloud_xyz=point_cloud_xyz,
             ingest_report=ingest_report,
+            lidar_report=lidar_report,
             created_at=datetime.fromisoformat(row["created_at"]),
         )
 
@@ -176,6 +188,7 @@ class AuditSessionStore:
         allowed_offset_mm: float,
         point_cloud_xyz: Optional[np.ndarray] = None,
         ingest_report: Optional[IfcIngestReport] = None,
+        lidar_report: Optional[Dict[str, Any]] = None,
     ) -> AuditRunRecord:
         run_id = f"run-{uuid4().hex[:12]}"
         # Fresh runs start with zero inherited sign-offs (decisions are strictly run-scoped!)
@@ -190,6 +203,7 @@ class AuditSessionStore:
             report=report,
             point_cloud_xyz=point_cloud_xyz,
             ingest_report=ingest_report,
+            lidar_report=lidar_report,
             created_at=created_at,
         )
         pc_json = (
@@ -202,8 +216,8 @@ class AuditSessionStore:
                 """
                 INSERT INTO audit_runs
                 (run_id, project_id, design_revision, allowed_offset_mm,
-                 bundle_json, report_json, ingest_report_json, point_cloud_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 bundle_json, report_json, ingest_report_json, lidar_report_json, point_cloud_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -213,6 +227,7 @@ class AuditSessionStore:
                     bundle.model_dump_json(),
                     report.model_dump_json(),
                     ingest_report.model_dump_json() if ingest_report is not None else None,
+                    json.dumps(lidar_report) if lidar_report is not None else None,
                     pc_json,
                     created_at.isoformat(),
                 ),
@@ -264,6 +279,94 @@ class AuditSessionStore:
                 (project_id,),
             ).fetchone()
         return int(row["cnt"]) if row is not None else 0
+
+    def record_decision_for_sole_project_run(
+        self,
+        project_id: str,
+        finding_id: str,
+        reviewer_id: str,
+        decision: str,
+        note: str = "",
+    ) -> ReviewerDecision:
+        """Atomically verify that `project_id` has exactly ONE audit run and attach the decision
+        to that exact pinned run inside one SQLite `BEGIN IMMEDIATE` write transaction.
+
+        Prevents the TOCTOU race where a concurrent writer inserts a second run between counting
+        runs and selecting the latest run.
+        """
+        conn = sqlite3.connect(str(self._db_path), isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT * FROM audit_runs WHERE project_id = ? ORDER BY id ASC LIMIT 2",
+                (project_id,),
+            ).fetchall()
+            if len(rows) == 0:
+                conn.execute("ROLLBACK")
+                raise KeyError(f"No audit run recorded for project {project_id!r}")
+            if len(rows) > 1:
+                conn.execute("ROLLBACK")
+                raise RuntimeError(
+                    f"Project {project_id!r} has multiple audit runs; specify explicit run_id or use "
+                    "POST /api/v1/runs/{run_id}/decisions to avoid approving an unseen revision or price."
+                )
+            row = rows[0]
+            rec = self._deserialize_run_row(row)
+            matching = [f for f in rec.report.findings if f.finding_id == finding_id]
+            if len(matching) > 1:
+                conn.execute("ROLLBACK")
+                raise ValueError(
+                    f"Ambiguous finding_id {finding_id!r} appears {len(matching)} times in run {rec.run_id!r}"
+                )
+            fps = rec.finding_fingerprints()
+            if finding_id not in fps:
+                conn.execute("ROLLBACK")
+                raise ValueError(f"Finding {finding_id!r} does not belong to audit run {rec.run_id!r}")
+
+            dec = ReviewerDecision(
+                finding_id=finding_id,
+                reviewer_id=reviewer_id,
+                decision=decision,  # type: ignore[arg-type]
+                note=note,
+                design_revision=rec.design_revision,
+                run_id=rec.run_id,
+            )
+            conn.execute(
+                """
+                INSERT INTO reviewer_decisions
+                (run_id, project_id, design_revision, finding_id, finding_fingerprint,
+                 reviewer_id, decision, note, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.run_id,
+                    rec.project_id,
+                    rec.design_revision,
+                    dec.finding_id,
+                    fps[finding_id],
+                    dec.reviewer_id,
+                    dec.decision,
+                    dec.note,
+                    dec.timestamp.isoformat(),
+                ),
+            )
+            rec.report.reviewer_decisions.append(dec)
+            conn.execute(
+                "UPDATE audit_runs SET report_json = ? WHERE run_id = ?",
+                (rec.report.model_dump_json(), rec.run_id),
+            )
+            conn.execute("COMMIT")
+            self._runs[rec.run_id] = rec
+            return dec
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.close()
 
     def record_decision_for_run(
         self,

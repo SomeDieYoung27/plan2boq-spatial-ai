@@ -1,5 +1,5 @@
-"""Deterministic RANSAC multi-plane extraction and normal-guided RANSAC + Levenberg-Marquardt
-3D cylinder fitting for industrial piping & mechanical-room LiDAR scans."""
+"""Deterministic RANSAC multi-plane extraction and hybrid local-PCA / normal-guided RANSAC
+cylinder fitting with SciPy bounded trust-region reflective (`method="trf"`) nonlinear refinement."""
 from __future__ import annotations
 
 import math
@@ -29,7 +29,7 @@ class FittedPlane:
 
 @dataclass(frozen=True)
 class FittedCylinder:
-    """Finite 3D cylinder segment fitted from raw LiDAR points via RANSAC + LM refinement."""
+    """Finite 3D cylinder segment fitted from raw LiDAR points via RANSAC + SciPy TRF refinement."""
 
     geometry: CylinderSegment3D
     inlier_indices: np.ndarray  # indices into original cloud
@@ -52,13 +52,18 @@ def extract_planes_ransac(
     points: np.ndarray,
     normals: Optional[np.ndarray] = None,
     distance_threshold_m: float = 0.015,
-    normal_cos_threshold: float = 0.88,
+    normal_cos_threshold: float = 0.95,
+    min_plane_width_m: float = 0.35,
     min_inliers: int = 120,
     max_planes: int = 8,
     max_iters: int = 250,
     seed: int = 42,
 ) -> Tuple[List[FittedPlane], np.ndarray]:
-    """Iteratively extract major planar surfaces (slabs, walls, ceilings) using normal-checked RANSAC.
+    """Iteratively extract genuine 2D planar surfaces (slabs, walls, ceilings) via normal-checked RANSAC.
+
+    Enforces BOTH tight normal agreement (``|n_i · n| >= normal_cos_threshold``) AND true 2D
+    planar width (second in-plane principal span ``>= min_plane_width_m``) so curved cylindrical
+    pipe arcs (e.g., 90-degree DN200 scans) are never misclassified and peeled away as planes.
 
     Returns ``(fitted_planes, remaining_indices)`` where ``remaining_indices`` are indices into
     ``points`` not belonging to any extracted plane (pipes, valves, equipment).
@@ -109,6 +114,15 @@ def extract_planes_ransac(
                 mask &= np.abs(sub_nrm @ cand_n) >= normal_cos_threshold
             cnt = int(np.count_nonzero(mask))
             if cnt > best_count:
+                # Reject skinny cylindrical arc strips before accepting as best plane candidate
+                if cnt >= min_inliers and min_plane_width_m > 0.0:
+                    cand_inl = sub_pts[mask]
+                    c_cent = cand_inl - cand_inl.mean(axis=0)
+                    _, _, c_vt = np.linalg.svd(c_cent, full_matrices=False)
+                    proj_w = c_cent @ c_vt[1]
+                    width_2d = float(np.percentile(proj_w, 95) - np.percentile(proj_w, 5))
+                    if width_2d < min_plane_width_m:
+                        continue
                 best_count = cnt
                 best_mask = mask
 
@@ -134,6 +148,16 @@ def extract_planes_ransac(
         if int(np.count_nonzero(ref_mask)) < min_inliers:
             break
 
+        # Final 2D planar support check (guards against narrow curved pipe strips!)
+        ref_inl = sub_pts[ref_mask]
+        ref_centered = ref_inl - ref_inl.mean(axis=0)
+        _, _, ref_vt = np.linalg.svd(ref_centered, full_matrices=False)
+        width_2d = float(
+            np.percentile(ref_centered @ ref_vt[1], 95) - np.percentile(ref_centered @ ref_vt[1], 5)
+        )
+        if min_plane_width_m > 0.0 and width_2d < min_plane_width_m:
+            break
+
         final_errs = ref_dist[ref_mask]
         rmse_mm = float(math.sqrt(float(np.mean(final_errs ** 2)))) * 1000.0
         global_inliers = active[ref_mask]
@@ -142,7 +166,7 @@ def extract_planes_ransac(
             FittedPlane(
                 normal=ref_n,
                 d=ref_d,
-                centroid=sub_pts[ref_mask].mean(axis=0),
+                centroid=ref_inl.mean(axis=0),
                 inlier_indices=global_inliers,
                 rmse_mm=rmse_mm,
                 is_horizontal=abs(float(ref_n[2])) >= 0.92,
@@ -153,7 +177,7 @@ def extract_planes_ransac(
     return planes, active
 
 
-def _refine_cylinder_lm(
+def _refine_cylinder_trf(
     pts: np.ndarray,
     c_init: np.ndarray,
     u_init: np.ndarray,
@@ -161,7 +185,8 @@ def _refine_cylinder_lm(
     min_radius_m: float,
     max_radius_m: float,
 ) -> Tuple[np.ndarray, np.ndarray, float]:
-    """Nonlinear Levenberg-Marquardt refinement of infinite cylinder `(center, unit_axis, radius)`."""
+    """Bounded trust-region reflective (SciPy `method="trf"`) nonlinear refinement of infinite
+    cylinder `(center, unit_axis, radius)` minimizing orthogonal radial residuals."""
     e1, e2 = _orthonormal_basis(u_init)
     u0 = u_init / np.linalg.norm(u_init)
     # Anchor center at centroid projection onto initial axis for numerical conditioning
@@ -368,7 +393,7 @@ def extract_cylinders_ransac(
         if len(contig) < min_inliers:
             break
 
-        c_opt, u_opt, r_opt = _refine_cylinder_lm(
+        c_opt, u_opt, r_opt = _refine_cylinder_trf(
             sub_pts[contig], c_raw, u_raw, r_raw, min_radius_m, max_radius_m
         )
 

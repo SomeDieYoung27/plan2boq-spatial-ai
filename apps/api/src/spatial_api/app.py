@@ -76,12 +76,13 @@ def _serialize_run_response(rec: AuditRunRecord) -> Dict[str, Any]:
         "design_revision": rec.design_revision,
         "allowed_offset_mm": rec.allowed_offset_mm,
         "ingest_report": rec.ingest_report.model_dump(mode="json") if rec.ingest_report else None,
+        "lidar_report": rec.lidar_report,
         "projection": proj.model_dump(mode="json"),
         "audit_report": rec.report.model_dump(mode="json"),
         "scene": scene,
         "evidence_store": rec.bundle.graph.evidence_store.model_dump(mode="json"),
         "submitted_boq": rec.bundle.submitted_boq.model_dump(mode="json"),
-        "has_observations": bool(rec.bundle.graph.observations),
+        "has_observations": any(len(og.observations) > 0 for og in rec.bundle.graph.observations),
         "has_boq_lines": bool(rec.bundle.submitted_boq.lines),
         "has_rates": bool(rec.bundle.rates),
     }
@@ -315,6 +316,7 @@ async def audit_uploaded_ifc_and_lidar_scan(
     allowed_offset_mm: float = Form(default=15.0),
     assume_registered: bool = Form(default=False),
     registration_residual_mm: Optional[float] = Form(default=None),
+    unit_scale_to_m: float = Form(default=1.0),
     voxel_size_m: float = Form(default=0.015),
 ) -> Dict[str, Any]:
     """End-to-end Phase 2A commercial pipeline: upload IFC4 design + raw LiDAR scan (.ply/.las/.xyz)
@@ -322,10 +324,10 @@ async def audit_uploaded_ifc_and_lidar_scan(
     if not ifc_file.filename or not ifc_file.filename.lower().endswith(".ifc"):
         raise HTTPException(status_code=400, detail="Please upload a valid .ifc file.")
     if not scan_file.filename or not scan_file.filename.lower().endswith(
-        (".ply", ".las", ".laz", ".xyz", ".pts")
+        (".ply", ".las", ".xyz", ".pts")
     ):
         raise HTTPException(
-            status_code=400, detail="Please upload a valid point cloud (.ply, .las, .laz, .xyz, .pts)."
+            status_code=400, detail="Please upload a valid point cloud (.ply, .las, .xyz, .pts)."
         )
 
     raw_ifc = await ifc_file.read()
@@ -349,6 +351,7 @@ async def audit_uploaded_ifc_and_lidar_scan(
                 graph=graph,
                 scan=tmp_scan,
                 source_id=scan_file.filename,
+                unit_scale_to_m=unit_scale_to_m,
                 assume_registered=assume_registered,
                 known_registration_residual_mm=registration_residual_mm,
                 voxel_size_m=voxel_size_m if voxel_size_m > 0 else None,
@@ -394,10 +397,9 @@ async def audit_uploaded_ifc_and_lidar_scan(
         allowed_offset_mm=allowed_offset_mm,
         point_cloud_xyz=lidar_res.cleaned_points_world,
         ingest_report=ingest_report,
+        lidar_report=lidar_res.summary_dict(),
     )
-    payload = _serialize_run_response(rec)
-    payload["lidar_report"] = lidar_res.summary_dict()
-    return payload
+    return _serialize_run_response(rec)
 
 
 @app.get("/api/v1/runs/{run_id}")
@@ -424,6 +426,7 @@ def rerun_audit_with_tolerance(
         allowed_offset_mm=allowed_offset_mm,
         point_cloud_xyz=rec.point_cloud_xyz,
         ingest_report=rec.ingest_report,
+        lidar_report=rec.lidar_report,
     )
     return _serialize_run_response(new_rec)
 
@@ -477,9 +480,8 @@ def export_bundle_excel(req: AuditRunRequest) -> Response:
 
 @app.post("/api/v1/projects/{project_id}/decisions")
 def record_reviewer_decision(project_id: str, payload: DecisionCreateRequest) -> Dict[str, Any]:
-    """Attach a reviewer decision to an explicit `run_id`, or (for single-run legacy clients) the
-    sole AuditRun of `project_id`. Rejects ambiguous multi-run writes without an explicit `run_id`
-    so a reviewer viewing an older run can NEVER accidentally approve a newer unseen price."""
+    """Attach a reviewer decision to an explicit `run_id`, or atomically to the sole AuditRun of
+    `project_id` inside one SQLite write transaction (preventing concurrent-run approval races)."""
     if payload.run_id is not None:
         rec = SESSION_STORE.get_run(payload.run_id)
         if rec is None or rec.project_id != project_id:
@@ -487,30 +489,30 @@ def record_reviewer_decision(project_id: str, payload: DecisionCreateRequest) ->
                 status_code=404,
                 detail=f"Audit run {payload.run_id!r} not found for project {project_id!r}",
             )
-    else:
-        run_count = SESSION_STORE.count_runs_for_project(project_id)
-        if run_count == 0:
-            raise HTTPException(
-                status_code=404, detail=f"No audit run recorded for project {project_id!r}"
+        try:
+            dec = SESSION_STORE.record_decision_for_run(
+                run_id=rec.run_id,
+                finding_id=payload.finding_id,
+                reviewer_id=payload.reviewer_id,
+                decision=payload.decision,
+                note=payload.note,
             )
-        if run_count > 1:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"Project {project_id!r} has {run_count} audit runs; specify explicit run_id or use "
-                    "POST /api/v1/runs/{run_id}/decisions to avoid approving an unseen revision or price."
-                ),
-            )
-        rec = SESSION_STORE.latest_run_for_project(project_id)
-        assert rec is not None
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return dec.model_dump(mode="json")
+
     try:
-        dec = SESSION_STORE.record_decision_for_run(
-            run_id=rec.run_id,
+        dec = SESSION_STORE.record_decision_for_sole_project_run(
+            project_id=project_id,
             finding_id=payload.finding_id,
             reviewer_id=payload.reviewer_id,
             decision=payload.decision,
             note=payload.note,
         )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, ValidationError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return dec.model_dump(mode="json")

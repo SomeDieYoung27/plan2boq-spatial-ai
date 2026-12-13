@@ -117,7 +117,8 @@ def match_cylinders_to_design(
         elif cands:
             candidates_per_fit[fi] = cands
 
-    # Solve optimal one-to-one assignment for unambiguous fitted cylinders
+    # Solve optimal one-to-one assignment WITH explicit "unmatched" dummy columns so two
+    # collinear fragments competing for Pipe A are NEVER forced onto a distant Pipe B!
     unambig_fit_indices = sorted(candidates_per_fit.keys())
     matches: List[CylinderMatch] = []
     matched_fit: set[int] = set()
@@ -125,19 +126,27 @@ def match_cylinders_to_design(
 
     if unambig_fit_indices:
         huge = 1e9
-        cost_matrix = np.full((len(unambig_fit_indices), len(design_ids)), huge, dtype=np.float64)
+        n_rows = len(unambig_fit_indices)
+        n_des = len(design_ids)
+        cost_matrix = np.full((n_rows, n_des + n_rows), huge, dtype=np.float64)
         lookup: Dict[Tuple[int, int], Tuple[float, float, float, float]] = {}
         d_index = {aid: j for j, aid in enumerate(design_ids)}
 
         for row_i, fi in enumerate(unambig_fit_indices):
-            for aid, cost, lat_mm, ov_m, r_diff_mm in candidates_per_fit[fi]:
+            cands = candidates_per_fit[fi]
+            best_cost = cands[0][1]
+            # Explicit unmatched option: never force a cylinder onto a secondary design asset
+            # more than 100 mm worse than its preferred candidate (e.g., two fragments of one pipe!)
+            unmatch_cost = min(max_match_lateral_mm, best_cost + 100.0)
+            cost_matrix[row_i, n_des + row_i] = unmatch_cost
+            for aid, cost, lat_mm, ov_m, r_diff_mm in cands:
                 col_j = d_index[aid]
                 cost_matrix[row_i, col_j] = cost
                 lookup[(row_i, col_j)] = (cost, lat_mm, ov_m, r_diff_mm)
 
         row_ind, col_ind = linear_sum_assignment(cost_matrix)
         for r_i, c_j in zip(row_ind, col_ind):
-            if cost_matrix[r_i, c_j] >= huge * 0.5:
+            if c_j >= n_des or cost_matrix[r_i, c_j] >= huge * 0.5:
                 continue
             fi = unambig_fit_indices[int(r_i)]
             aid = design_ids[int(c_j)]

@@ -187,13 +187,61 @@ def sample_design_surface_with_normals(
 
     chosen_pts = list(structural_pts)
     chosen_nrm = list(structural_nrm)
-    if include_pipes or not chosen_pts:
+    if include_pipes:
         chosen_pts.extend(pipe_pts)
         chosen_nrm.extend(pipe_nrm)
     if not chosen_pts:
         empty = np.zeros((0, 3), dtype=np.float64)
         return empty, empty
     return np.vstack(chosen_pts), np.vstack(chosen_nrm)
+
+
+def evaluate_surface_residual(
+    points_world: np.ndarray,
+    target_pts: np.ndarray,
+    target_normals: np.ndarray,
+    max_correspondence_dist_m: float = 0.05,
+    trim_fraction: float = 0.70,
+    min_inliers: int = 20,
+) -> Tuple[Optional[float], Optional[float], float, int]:
+    """Evaluate orthogonal point-to-surface residual AT the exact supplied world pose
+    (ZERO ICP motion!). Returns ``(rmse_mm, p95_mm, fitness, inlier_count)``, with ``None``
+    residuals when fewer than ``min_inliers`` points match independent design surfaces."""
+    pts = np.asarray(points_world, dtype=np.float64)
+    tgt = np.asarray(target_pts, dtype=np.float64)
+    nrm = np.asarray(target_normals, dtype=np.float64)
+    if len(pts) == 0 or len(tgt) < 3:
+        return None, None, 0.0, 0
+    tree = cKDTree(tgt)
+    dists, idx = tree.query(pts, k=1)
+    within = dists <= max_correspondence_dist_m
+    fitness = float(np.mean(within))
+    valid_src = np.nonzero(within)[0]
+    if len(valid_src) < min_inliers:
+        return None, None, fitness, int(len(valid_src))
+    surf_dists = np.abs(np.sum((pts[valid_src] - tgt[idx[valid_src]]) * nrm[idx[valid_src]], axis=1))
+    keep_n = max(min_inliers, int(math.floor(len(surf_dists) * min(1.0, max(0.2, trim_fraction)))))
+    keep_n = min(keep_n, len(surf_dists))
+    trimmed = np.sort(surf_dists)[:keep_n]
+    rmse_mm = float(math.sqrt(float(np.mean(trimmed ** 2)))) * 1000.0
+    p95_mm = float(np.percentile(trimmed, 95)) * 1000.0
+    return rmse_mm, p95_mm, fitness, int(len(trimmed))
+
+
+def check_registration_constraints(
+    inlier_normals: np.ndarray,
+    min_eig_ratio: float = 0.01,
+) -> bool:
+    """Verify the undamped translation normal matrix ``N^T N`` constrains all 3 spatial axes
+    (a single horizontal floor slab leaves in-plane X/Y unconstrained and returns False)."""
+    if len(inlier_normals) < 12:
+        return False
+    ntn = inlier_normals.T @ inlier_normals
+    eigs = np.linalg.eigvalsh(ntn)
+    max_eig = float(eigs[-1])
+    if max_eig <= 1e-9:
+        return False
+    return float(eigs[0]) / max_eig >= min_eig_ratio
 
 
 def sample_design_surface_points(
