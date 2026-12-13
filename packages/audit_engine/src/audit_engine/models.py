@@ -1,16 +1,25 @@
 """Strict AuditFinding, CostImpact, ReviewerDecision, and AuditReport contracts."""
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from geometry.primitives import Point3D
 from geometry.uncertainty import Disposition
 
 AuditMode = Literal["mode_a", "mode_b", "mode_c", "mode_d"]
+
+
+def make_finding_id(prefix: str, *parts: str) -> str:
+    """Create a deterministic, collision-proof finding ID from structured tuple parts."""
+    raw = json.dumps([prefix, *parts], separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()[:16]
+    return f"{prefix}-{digest}"
 
 
 class CostImpact(BaseModel):
@@ -70,6 +79,18 @@ class AuditReport(BaseModel):
     engine_version: str = "0.1.2"
     findings: List[AuditFinding] = Field(default_factory=list)
     reviewer_decisions: List[ReviewerDecision] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_unique_finding_ids(self) -> "AuditReport":
+        seen: set[str] = set()
+        dups: set[str] = set()
+        for f in self.findings:
+            if f.finding_id in seen:
+                dups.add(f.finding_id)
+            seen.add(f.finding_id)
+        if dups:
+            raise ValueError(f"AuditReport contains duplicate finding_id(s): {sorted(dups)}")
+        return self
 
     def by_rule(self, rule_id: str) -> List[AuditFinding]:
         return [f for f in self.findings if f.rule_id == rule_id]

@@ -13,11 +13,11 @@ from __future__ import annotations
 from typing import List, Optional
 
 from core_bim.graph import AssetIdentityGraph, Observation
-from geometry.distances import cylinder_axial_overlap, lateral_offset_between_cylinders_mm
+from geometry.distances import cylinder_axial_overlap, lateral_offset_on_overlap_mm
 from geometry.primitives import CylinderSegment3D
 from geometry.uncertainty import evaluate_inclusive_tolerance
 
-from .models import AuditFinding
+from .models import AuditFinding, make_finding_id
 
 RULE_PIPE_LATERAL_OFFSET = "MODE_C_PIPE_LATERAL_OFFSET"
 RULE_OBSERVABILITY_GATE = "MODE_C_OBSERVABILITY_GATE"
@@ -60,7 +60,7 @@ def run_mode_c(
             if obs.is_ambiguous:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-obs-ambig-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-obs-ambig", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -89,7 +89,7 @@ def run_mode_c(
                 ]
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-ev-inactive-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-ev-inactive", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -119,7 +119,7 @@ def run_mode_c(
             if bad_sources:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-ev-source-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-ev-source", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -137,6 +137,34 @@ def run_mode_c(
                 )
                 continue
 
+            # Survey-controlled evidence must explicitly declare its source coordinate frame for traceable lineage
+            if obs.sensor_tier == "survey_controlled":
+                missing_ev_frames = [
+                    eid
+                    for eid in obs.evidence_ids
+                    if graph.evidence_store.get(eid).coordinate_frame is None
+                ]
+                if missing_ev_frames:
+                    findings.append(
+                        AuditFinding(
+                            finding_id=make_finding_id("find-ev-frame-missing", cap, obs.observation_id),
+                            rule_id=RULE_OBSERVABILITY_GATE,
+                            rule_version=RULE_VERSION,
+                            mode="mode_c",
+                            asset_id=asset.asset_id,
+                            design_revision=design.design_revision,
+                            evidence_ids=list(obs.evidence_ids),
+                            unit="mm",
+                            disposition="review",
+                            summary=(
+                                f"Survey-controlled observation on {asset.tag} ({cap}/{obs.observation_id}) "
+                                f"has incomplete registration lineage: evidence {missing_ev_frames} lacks "
+                                "an explicit coordinate_frame; route to review."
+                            ),
+                        )
+                    )
+                    continue
+
             mismatched_ev_frames = [
                 f"{eid}:{graph.evidence_store.get(eid).coordinate_frame}"
                 for eid in obs.evidence_ids
@@ -147,7 +175,7 @@ def run_mode_c(
             if mismatched_ev_frames:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-ev-frame-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-ev-frame", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -169,7 +197,7 @@ def run_mode_c(
             if obs.coordinate_frame is None or not graph.frames.has_frame(obs.coordinate_frame):
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-frame-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-frame", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -190,7 +218,7 @@ def run_mode_c(
             if obs.occlusion_ratio > max_occlusion_ratio or obs.geometry is None:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-occl-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-occl", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -213,7 +241,7 @@ def run_mode_c(
             if obs.registration_residual_mm is None:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-reg-missing-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-reg-missing", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -234,7 +262,7 @@ def run_mode_c(
             if obs.registration_residual_mm > max_registration_residual_mm:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-reg-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-reg", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -257,7 +285,7 @@ def run_mode_c(
             if obs.sensor_tier != "survey_controlled":
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-tier-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-tier", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -279,7 +307,7 @@ def run_mode_c(
             if unc_mm is None:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-unc-missing-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-unc-missing", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -313,7 +341,7 @@ def run_mode_c(
             except (ValueError, KeyError) as exc:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-frame-disc-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-frame-disc", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -337,15 +365,13 @@ def run_mode_c(
             )
 
             # Gate 7: Finite spatial correspondence (axial overlap & axis alignment) before lateral offset!
-            # Prevents a cylinder shifted 100 m along its axis (zero overlap) from passing as 0 mm offset,
-            # while still retaining legitimate partial scans along the design pipe span.
             overlap_m, design_cov, obs_cov, axis_cos = cylinder_axial_overlap(
                 asset.geometry, obs_cyl_aligned
             )
             if overlap_m <= 1e-4 or obs_cov < 0.25 or axis_cos < 0.90:
                 findings.append(
                     AuditFinding(
-                        finding_id=f"find-corr-{cap}-{obs.observation_id}",
+                        finding_id=make_finding_id("find-corr", cap, obs.observation_id),
                         rule_id=RULE_OBSERVABILITY_GATE,
                         rule_version=RULE_VERSION,
                         mode="mode_c",
@@ -366,16 +392,25 @@ def run_mode_c(
                 )
                 continue
 
-            offset_mm = lateral_offset_between_cylinders_mm(asset.geometry, obs_cyl_aligned)
+            # Evaluate lateral offset STRICTLY over the overlapping design axial interval
+            # (extensions beyond design ends never inflate offset on the shared run)
+            offset_mm, overhang_m, overlap_mid = lateral_offset_on_overlap_mm(
+                asset.geometry, obs_cyl_aligned
+            )
             disposition, detail = evaluate_inclusive_tolerance(
                 observed_mm=offset_mm,
                 uncertainty_mm=unc_mm,
                 allowed_tolerance_mm=allowed_lateral_offset_mm,
             )
+            overhang_note = (
+                f" [observed run extends {overhang_m:.2f} m beyond design span; lateral offset evaluated on shared {overlap_m:.2f} m overlap]"
+                if overhang_m > 0.05
+                else ""
+            )
 
             findings.append(
                 AuditFinding(
-                    finding_id=f"find-offset-{cap}-{obs.observation_id}",
+                    finding_id=make_finding_id("find-offset", cap, obs.observation_id),
                     rule_id=RULE_PIPE_LATERAL_OFFSET,
                     rule_version=RULE_VERSION,
                     mode="mode_c",
@@ -386,9 +421,9 @@ def run_mode_c(
                     observed_value=round(offset_mm, 3),
                     unit="mm",
                     uncertainty_mm=unc_mm,
-                    location=obs_cyl_aligned.midpoint(),
+                    location=overlap_mid,
                     disposition=disposition,
-                    summary=f"{asset.tag} ({cap}) lateral offset check: {detail}",
+                    summary=f"{asset.tag} ({cap}) lateral offset check: {detail}{overhang_note}",
                 )
             )
 

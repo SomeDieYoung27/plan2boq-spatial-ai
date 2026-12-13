@@ -80,6 +80,53 @@ def lateral_offset_between_cylinders_mm(
     return max_perp_m * 1000.0
 
 
+def lateral_offset_on_overlap_mm(
+    design: CylinderSegment3D,
+    observed: CylinderSegment3D,
+) -> Tuple[float, float, Point3D]:
+    """Maximum perpendicular (lateral) offset in millimetres evaluated strictly over the
+    observed subsegment overlapping the design cylinder's finite axial span ``[0, L_d]``.
+
+    Returns ``(offset_mm, overhang_m, overlap_midpoint)`` so extensions beyond the design
+    pipe ends never inflate lateral offset on the shared run.
+    """
+    a = np.array([design.start.x, design.start.y, design.start.z], dtype=np.float64)
+    u = np.array(
+        [design.axis_unit().x, design.axis_unit().y, design.axis_unit().z],
+        dtype=np.float64,
+    )
+    p0 = np.array([observed.start.x, observed.start.y, observed.start.z], dtype=np.float64)
+    p1 = np.array([observed.end.x, observed.end.y, observed.end.z], dtype=np.float64)
+
+    s0 = float(np.dot(p0 - a, u))
+    s1 = float(np.dot(p1 - a, u))
+    lo_obs, hi_obs = (s0, s1) if s0 <= s1 else (s1, s0)
+    design_len = max(design.length_m, 1e-9)
+
+    lo_ov = max(0.0, lo_obs)
+    hi_ov = min(design_len, hi_obs)
+    overhang_m = max(0.0, hi_obs - design_len) + max(0.0, -lo_obs)
+
+    ds = s1 - s0
+    if abs(ds) > 1e-12:
+        t_lo = max(0.0, min(1.0, (lo_ov - s0) / ds))
+        t_hi = max(0.0, min(1.0, (hi_ov - s0) / ds))
+        q0 = p0 + t_lo * (p1 - p0)
+        q1 = p0 + t_hi * (p1 - p0)
+    else:
+        q0, q1 = p0, p1
+    q_mid = 0.5 * (q0 + q1)
+
+    max_perp_m = 0.0
+    for q in (q0, q1, q_mid):
+        diff = q - a
+        perp = diff - float(np.dot(diff, u)) * u
+        max_perp_m = max(max_perp_m, float(np.linalg.norm(perp)))
+
+    mid_pt = Point3D(x=float(q_mid[0]), y=float(q_mid[1]), z=float(q_mid[2]))
+    return max_perp_m * 1000.0, overhang_m, mid_pt
+
+
 def cylinder_axis_delta_mm(
     design: CylinderSegment3D,
     observed: CylinderSegment3D,

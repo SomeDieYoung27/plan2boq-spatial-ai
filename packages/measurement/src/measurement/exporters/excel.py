@@ -17,7 +17,7 @@ from audit_engine.models import AuditReport
 from core_bim.contracts import AuditInputBundle
 from core_bim.projection import project_quantities
 from geometry.primitives import CylinderSegment3D
-from measurement.pricing import price_quantity
+from measurement.pricing import convert_rate_to_canonical, price_quantity
 
 BOLD = Font(bold=True)
 TITLE_FONT = Font(bold=True, size=13)
@@ -194,12 +194,13 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
         q_ev_ids = sorted({eid for q in q_items for eid in q.evidence_ids})
         q_reasons = "; ".join(q.reason for q in q_items)
         unit_hint = "m" if q_atype == "pipe_run" else "nos"
+        converted_rate = convert_rate_to_canonical(rate, unit_hint) if rate is not None else None
         vals = [
             q_atype,
             f"Quarantined ({len(q_items)} asset(s)) — {q_reasons}",
             "Unknown (Quarantined)",
             unit_hint,
-            float(rate.unit_rate) if rate else "Rate Required",
+            float(converted_rate) if converted_rate is not None else "Rate Required",
             rate.currency if rate else "—",
             "Withheld (Quarantined)",
             f"Evidence: {', '.join(q_ev_ids)}" if q_ev_ids else (rate.rate_source if rate else "Unpriced"),

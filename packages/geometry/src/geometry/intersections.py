@@ -212,12 +212,13 @@ def exact_finite_cylinder_intersection(
     if dist_m <= tol_m and _point_in_finite_cylinder(mid, a0, ua, la, ra, eps=1e-5) and _point_in_finite_cylinder(
         mid, b0, ub, lb, rb, eps=1e-5
     ):
-        # Compute verified penetration depth via binary search on symmetric inward erosion:
-        # largest total depth `pen` (eroding each cylinder inward by pen/2) that still intersects!
+        # Compute a strictly certified LOWER BOUND on penetration depth via inward erosion:
+        # largest total erosion `m` (eroding each cylinder inward by m/2) for which a certified
+        # common point still exists inside BOTH eroded solids with zero positive separation.
         lo = 0.0
         hi = 2.0 * min(ra, rb, 0.5 * la, 0.5 * lb)
         witness = mid
-        for _ in range(28):
+        for _ in range(32):
             m = 0.5 * (lo + hi)
             h = 0.5 * m
             ra_e = max(0.0, ra - h)
@@ -227,14 +228,31 @@ def exact_finite_cylinder_intersection(
             d_e, sep_e, xa_e, xb_e = _min_distance_finite_cylinders(
                 a0 + h * ua, ua, la_e, ra_e,
                 b0 + h * ub, ub, lb_e, rb_e,
-                max_iters=80,
-                tol_m=1e-6,
+                max_iters=100,
+                tol_m=1e-9,
             )
-            if d_e <= 1e-5 and sep_e <= 1e-6:
+            mid_e = 0.5 * (xa_e + xb_e)
+            still_inside = (
+                d_e <= 1e-8
+                and sep_e <= 1e-9
+                and _point_in_finite_cylinder(mid_e, a0 + h * ua, ua, la_e, ra_e, eps=1e-9)
+                and _point_in_finite_cylinder(mid_e, b0 + h * ub, ub, lb_e, rb_e, eps=1e-9)
+            )
+            if still_inside:
                 lo = m
-                witness = 0.5 * (xa_e + xb_e)
+                witness = mid_e
             else:
                 hi = m
+
+        # Exact tangential / grazing surface contact (zero interior penetration volume):
+        # route explicitly to "inconclusive" so Mode A flags it for manual review!
+        if lo * 1000.0 <= 1e-3:
+            return CylinderIntersectionResult(
+                status="inconclusive",
+                separation_mm=0.0,
+                penetration_mm=0.0,
+                witness_point=Point3D(x=float(mid[0]), y=float(mid[1]), z=float(mid[2])),
+            )
 
         return CylinderIntersectionResult(
             status="intersecting",

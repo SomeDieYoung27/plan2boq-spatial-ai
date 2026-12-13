@@ -257,6 +257,14 @@ class AuditSessionStore:
         self._latest_run_by_project[project_id] = rec.run_id
         return rec
 
+    def count_runs_for_project(self, project_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM audit_runs WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
     def record_decision_for_run(
         self,
         run_id: str,
@@ -268,6 +276,11 @@ class AuditSessionStore:
         rec = self.get_run(run_id)
         if rec is None:
             raise KeyError(f"Unknown audit run_id: {run_id!r}")
+        matching = [f for f in rec.report.findings if f.finding_id == finding_id]
+        if len(matching) > 1:
+            raise ValueError(
+                f"Ambiguous finding_id {finding_id!r} appears {len(matching)} times in run {run_id!r}"
+            )
         fps = rec.finding_fingerprints()
         if finding_id not in fps:
             raise ValueError(f"Finding {finding_id!r} does not belong to audit run {run_id!r}")

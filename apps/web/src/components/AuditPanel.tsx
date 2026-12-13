@@ -8,9 +8,10 @@ import type {
 interface Props {
   payload: AuditRunPayload | null;
   allowedOffsetMm: number;
+  pendingRerun?: boolean;
   onChangeTolerance: (val: number) => void;
-  selectedFindingId: string | null;
-  onSelectFinding: (finding: AuditFinding) => void;
+  selectedFindingRef: { findingId: string; index: number } | null;
+  onSelectFinding: (finding: AuditFinding, index: number) => void;
   onRecordDecision: (findingId: string, decision: "accepted" | "overridden" | "dismissed") => void;
 }
 
@@ -59,8 +60,9 @@ function UncertaintyBar({
 export function AuditPanel({
   payload,
   allowedOffsetMm,
+  pendingRerun = false,
   onChangeTolerance,
-  selectedFindingId,
+  selectedFindingRef,
   onSelectFinding,
   onRecordDecision,
 }: Props) {
@@ -85,14 +87,27 @@ export function AuditPanel({
     pass: report.findings.filter((f) => f.disposition === "pass").length,
   };
 
+  const findingIdCounts = new Map<string, number>();
+  for (const f of report.findings) {
+    findingIdCounts.set(f.finding_id, (findingIdCounts.get(f.finding_id) ?? 0) + 1);
+  }
+  const duplicateFindingIds = new Set(
+    Array.from(findingIdCounts.entries())
+      .filter(([, count]) => count > 1)
+      .map(([id]) => id)
+  );
+
   const decisionsByFinding = new Map<string, ReviewerDecision>();
   for (const d of report.reviewer_decisions) {
     decisionsByFinding.set(d.finding_id, d);
   }
 
-  const visibleFindings = report.findings.filter(
-    (f) => modeFilter === "all" || f.mode === modeFilter
-  );
+  const visibleFindings = report.findings
+    .map((f, originalIndex) => ({ f, originalIndex }))
+    .filter(({ f }) => modeFilter === "all" || f.mode === modeFilter);
+
+  const hasPendingToleranceDraft =
+    pendingRerun || allowedOffsetMm !== payload.allowed_offset_mm;
 
   return (
     <aside className="sidebar">
@@ -131,7 +146,11 @@ export function AuditPanel({
           >
             <span>Allowed Pipe Lateral Tolerance</span>
             <strong style={{ color: payload.has_observations ? "#F3F5F8" : "#64748B" }}>
-              {payload.has_observations ? `${allowedOffsetMm} mm` : "No Scan Attached"}
+              {payload.has_observations
+                ? hasPendingToleranceDraft
+                  ? `${payload.allowed_offset_mm} mm (pending ${allowedOffsetMm} mm)`
+                  : `${payload.allowed_offset_mm} mm`
+                : "No Scan Attached"}
             </strong>
           </div>
           <input
@@ -193,14 +212,19 @@ export function AuditPanel({
             <strong style={{ color: "#CBD5E1" }}>Unchecked</strong>.
           </div>
         )}
-        {visibleFindings.map((f) => {
-          const isSelected = f.finding_id === selectedFindingId;
-          const decision = decisionsByFinding.get(f.finding_id);
+        {visibleFindings.map(({ f, originalIndex }) => {
+          const isDuplicateId = duplicateFindingIds.has(f.finding_id);
+          const isSelected =
+            selectedFindingRef !== null &&
+            selectedFindingRef.findingId === f.finding_id &&
+            (!isDuplicateId || selectedFindingRef.index === originalIndex);
+          const decision = !isDuplicateId ? decisionsByFinding.get(f.finding_id) : undefined;
+          const decisionsBlocked = hasPendingToleranceDraft || isDuplicateId;
           return (
             <div
-              key={f.finding_id}
+              key={`${f.finding_id}::${originalIndex}`}
               className={`finding-card ${isSelected ? "selected" : ""}`}
-              onClick={() => onSelectFinding(f)}
+              onClick={() => onSelectFinding(f, originalIndex)}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: "#38BDF8" }}>
@@ -260,18 +284,21 @@ export function AuditPanel({
                 <div className="decision-row" onClick={(e) => e.stopPropagation()}>
                   <button
                     className="decision-btn"
+                    disabled={decisionsBlocked}
                     onClick={() => onRecordDecision(f.finding_id, "accepted")}
                   >
                     Accept
                   </button>
                   <button
                     className="decision-btn"
+                    disabled={decisionsBlocked}
                     onClick={() => onRecordDecision(f.finding_id, "overridden")}
                   >
                     Override
                   </button>
                   <button
                     className="decision-btn"
+                    disabled={decisionsBlocked}
                     onClick={() => onRecordDecision(f.finding_id, "dismissed")}
                   >
                     Dismiss

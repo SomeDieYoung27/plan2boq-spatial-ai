@@ -288,9 +288,9 @@ def test_fastapi_endpoints_demo_ifc_upload_decisions_and_excel(tmp_path: Path):
     boq_f = [f for f in ifc_res["audit_report"]["findings"] if f["rule_id"] == RULE_BOQ_RECON][0]
     assert boq_f["disposition"] == "fail"  # 18 m submitted vs ~14 m derived from IFC!
 
-    # 4. Record separate ReviewerDecision
+    # 4. Record separate ReviewerDecision strictly against the active run_id
     r_dec = client.post(
-        f"/api/v1/projects/{body['project_id']}/decisions",
+        f"/api/v1/runs/{body['run_id']}/decisions",
         json={
             "finding_id": body["audit_report"]["findings"][0]["finding_id"],
             "reviewer_id": "eng-01",

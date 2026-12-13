@@ -190,8 +190,7 @@ def _extract_parametric_geometry(
     if dir_norm <= 1e-12:
         return None
     local_dir = dir_ratios / dir_norm
-    if abs(float(local_dir[2])) < 1.0 - 1e-4:
-        return None
+    sin_oblique = math.sqrt(max(0.0, 1.0 - min(1.0, float(local_dir[2]) ** 2)))
     w_axis = solid_world[:3, :3] @ local_dir
     w_axis_norm = float(np.linalg.norm(w_axis))
     if w_axis_norm <= 1e-12:
@@ -202,9 +201,15 @@ def _extract_parametric_geometry(
     if depth_m <= 1e-6:
         return None
 
+    # Dimensional error budget for classifying a swept solid as an exact right primitive:
+    # oblique end-cap overhang must be <= 0.5 mm; otherwise fall back to world-space mesh tessellation.
+    max_oblique_overhang_m = 0.0005
+
     if profile.is_a("IfcCircleProfileDef"):
         radius_m = float(profile.Radius) * unit_scale
         if radius_m <= 1e-6:
+            return None
+        if radius_m * sin_oblique > max_oblique_overhang_m:
             return None
         end_m = origin_m + w_axis * depth_m
         return (
@@ -221,6 +226,8 @@ def _extract_parametric_geometry(
         sy = float(profile.YDim) * unit_scale
         sz = depth_m
         if sx <= 1e-6 or sy <= 1e-6 or sz <= 1e-6:
+            return None
+        if 0.5 * math.hypot(sx, sy) * sin_oblique > max_oblique_overhang_m:
             return None
         center_m = origin_m + w_axis * (0.5 * sz)
         if abs(abs(float(w_axis[2])) - 1.0) < 1e-3:

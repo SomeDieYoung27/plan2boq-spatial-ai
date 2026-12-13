@@ -193,6 +193,36 @@ def run_mode_b(
                 for q in proj.quarantined_for(asset_type, prop_name)
                 if q.item_id in group_alloc_ids or any(cid in group_alloc_ids for cid in q.candidate_asset_ids)
             ]
+            # Every allocated asset MUST produce a measurable projected quantity or an explicit quarantine!
+            # Never silently treat an unmeasurable (e.g. envelope-only) allocated pipe as 0 m and price an excess!
+            accounted_ids = (
+                {r.asset_id for r in matching_rows}
+                | {q.item_id for q in quarantined_items}
+                | {cid for q in quarantined_items for cid in q.candidate_asset_ids}
+            )
+            unmeasurable_ids = sorted(aid for aid in group_alloc_ids if aid not in accounted_ids)
+            if unmeasurable_ids:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-boq-{group_id}",
+                        rule_id=RULE_BOQ_RECON,
+                        rule_version=RULE_VERSION,
+                        mode="mode_b",
+                        asset_id=group_lines[0].line_id,
+                        related_asset_ids=sorted(group_alloc_ids),
+                        design_revision=design.design_revision,
+                        evidence_ids=sorted({eid for r in matching_rows for eid in r.active_evidence_ids}),
+                        observed_value=float(normalized_total),
+                        unit=canonical_unit,
+                        disposition="review",
+                        cost_impact=None,
+                        summary=(
+                            f"Allocated {asset_type} asset(s) {unmeasurable_ids} (lines {', '.join(line_ids)}) "
+                            f"lack measurable projectable {prop_name}; withhold financial impact and route to QS review."
+                        ),
+                    )
+                )
+                continue
         else:
             # Unallocated group: if multiple competing scopes exist for the same asset_type,
             # NEVER compare each scope against the entire design total (prevents double-billing!)

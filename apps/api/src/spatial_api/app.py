@@ -55,6 +55,7 @@ class DecisionCreateRequest(BaseModel):
     reviewer_id: str = Field(min_length=1)
     decision: str
     note: str = ""
+    run_id: Optional[str] = None
 
 
 class AuditRunRequest(BaseModel):
@@ -379,13 +380,32 @@ def export_bundle_excel(req: AuditRunRequest) -> Response:
 
 @app.post("/api/v1/projects/{project_id}/decisions")
 def record_reviewer_decision(project_id: str, payload: DecisionCreateRequest) -> Dict[str, Any]:
-    """Attach a reviewer decision strictly to the latest AuditRun (and exact finding fingerprint)
-    for `project_id`, so it NEVER carries over into a changed design revision or modified BOQ."""
-    rec = SESSION_STORE.latest_run_for_project(project_id)
-    if rec is None:
-        raise HTTPException(
-            status_code=404, detail=f"No audit run recorded for project {project_id!r}"
-        )
+    """Attach a reviewer decision to an explicit `run_id`, or (for single-run legacy clients) the
+    sole AuditRun of `project_id`. Rejects ambiguous multi-run writes without an explicit `run_id`
+    so a reviewer viewing an older run can NEVER accidentally approve a newer unseen price."""
+    if payload.run_id is not None:
+        rec = SESSION_STORE.get_run(payload.run_id)
+        if rec is None or rec.project_id != project_id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Audit run {payload.run_id!r} not found for project {project_id!r}",
+            )
+    else:
+        run_count = SESSION_STORE.count_runs_for_project(project_id)
+        if run_count == 0:
+            raise HTTPException(
+                status_code=404, detail=f"No audit run recorded for project {project_id!r}"
+            )
+        if run_count > 1:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Project {project_id!r} has {run_count} audit runs; specify explicit run_id or use "
+                    "POST /api/v1/runs/{run_id}/decisions to avoid approving an unseen revision or price."
+                ),
+            )
+        rec = SESSION_STORE.latest_run_for_project(project_id)
+        assert rec is not None
     try:
         dec = SESSION_STORE.record_decision_for_run(
             run_id=rec.run_id,

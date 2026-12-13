@@ -242,13 +242,14 @@ def run_mode_a(
             b_evs = {c.evidence_id for c in b.claims if graph.evidence_store.is_active(c.evidence_id)}
             shared_evs = sorted(a_evs | b_evs)
 
-            # Broad-phase AABB filter
+            # Broad-phase AABB filter (includes touching/grazing AABBs within 1e-3 mm!)
             aabb_pen_mm, aabb_loc = _aabb_overlap(ba, bb)
+            aabb_surf_mm = _aabb_surface_distance_mm(ba, bb)
             pen_mm: float = 0.0
             loc: Optional[Point3D] = None
             disposition = "fail"
 
-            if aabb_pen_mm > 0.0:
+            if aabb_pen_mm > 0.0 or aabb_surf_mm <= 1e-3:
                 if isinstance(ga, CylinderSegment3D) and isinstance(gb, CylinderSegment3D):
                     cyl_status, pen_mm, loc = _flat_cylinder_intersection_mm(ga, gb)
                     if cyl_status == "inconclusive":
@@ -268,7 +269,7 @@ def run_mode_a(
                                 location=loc,
                                 disposition="review",
                                 summary=(
-                                    f"Inconclusive grazing cylinder contact between "
+                                    f"Tangential / grazing cylinder contact between "
                                     f"{a.tag} ({a.asset_type}) and {b.tag} ({b.asset_type}); route to manual review."
                                 ),
                             )
@@ -279,7 +280,7 @@ def run_mode_a(
                         or b.metadata.get("geometry_quality") in {"bounding_envelope", "assumed"}
                     ):
                         disposition = "review"
-                else:
+                elif aabb_pen_mm > 0.0:
                     pen_mm, loc = aabb_pen_mm, aabb_loc
                     # If either element was only reconstructed as a coarse bounding_envelope,
                     # route box overlap to manual review instead of declaring a hard clash
@@ -289,7 +290,7 @@ def run_mode_a(
                     ):
                         disposition = "review"
 
-            if pen_mm > pen_tol and loc is not None:
+            if pen_mm > pen_tol + 1e-4 and loc is not None:
                 findings.append(
                     AuditFinding(
                         finding_id=f"find-clash-{pair[0]}-{pair[1]}",

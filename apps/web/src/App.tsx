@@ -20,7 +20,10 @@ export function App() {
   const [showClearance, setShowClearance] = useState<boolean>(true);
   const [sectionCutZ, setSectionCutZ] = useState<number>(10.0);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
-  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  const [selectedFindingRef, setSelectedFindingRef] = useState<{
+    findingId: string;
+    index: number;
+  } | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,11 +58,18 @@ export function App() {
     resetUploadModal();
   }, [resetUploadModal]);
 
-  // Always resolve the selected finding dynamically from the ACTIVE audit report (never stale!)
+  // Always resolve the selected finding dynamically from the ACTIVE audit report (never stale!).
+  // If duplicate finding_ids ever appear in a payload, disambiguate by index so clicking a failure
+  // can never resolve to an earlier passing finding with the same ID.
   const selectedFinding = useMemo<AuditFinding | null>(() => {
-    if (!payload || !selectedFindingId) return null;
-    return payload.audit_report.findings.find((f) => f.finding_id === selectedFindingId) ?? null;
-  }, [payload, selectedFindingId]);
+    if (!payload || !selectedFindingRef) return null;
+    const matches = payload.audit_report.findings
+      .map((f, idx) => ({ f, idx }))
+      .filter((x) => x.f.finding_id === selectedFindingRef.findingId);
+    if (matches.length === 1) return matches[0].f;
+    const exact = matches.find((x) => x.idx === selectedFindingRef.index);
+    return exact ? exact.f : null;
+  }, [payload, selectedFindingRef]);
 
   const applyPayload = useCallback((data: AuditRunPayload, resetSelection: boolean) => {
     setPayload(data);
@@ -67,7 +77,7 @@ export function App() {
     const maxZ = Math.ceil((data.scene.bounds.max[2] ?? 5) + 1.5);
     setSectionCutZ(maxZ);
     if (resetSelection) {
-      setSelectedFindingId(null);
+      setSelectedFindingRef(null);
       setSelectedAssetId(null);
     }
   }, []);
@@ -151,8 +161,8 @@ export function App() {
     }
   };
 
-  const handleSelectFinding = (finding: AuditFinding) => {
-    setSelectedFindingId(finding.finding_id);
+  const handleSelectFinding = (finding: AuditFinding, index: number) => {
+    setSelectedFindingRef({ findingId: finding.finding_id, index });
     setSelectedAssetId(finding.asset_id);
   };
 
@@ -160,7 +170,11 @@ export function App() {
     findingId: string,
     decision: "accepted" | "overridden" | "dismissed"
   ) => {
-    if (!payload?.run_id) return;
+    // Block approvals while a tolerance rerun or upload is still pending (prevents approving stale run!)
+    if (!payload?.run_id || loading) return;
+    // Block approvals on ambiguous duplicate finding IDs
+    const matchCount = payload.audit_report.findings.filter((f) => f.finding_id === findingId).length;
+    if (matchCount !== 1) return;
     try {
       const saved = await submitRunDecision(
         payload.run_id,
@@ -421,8 +435,9 @@ export function App() {
         <AuditPanel
           payload={payload}
           allowedOffsetMm={allowedOffsetMm}
+          pendingRerun={loading}
           onChangeTolerance={(val) => void handleToleranceChange(val)}
-          selectedFindingId={selectedFinding?.finding_id ?? null}
+          selectedFindingRef={selectedFindingRef}
           onSelectFinding={handleSelectFinding}
           onRecordDecision={(fid, dec) => void handleRecordDecision(fid, dec)}
         />
