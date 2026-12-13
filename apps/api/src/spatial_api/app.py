@@ -20,6 +20,7 @@ from core_bim.ifc_ingest import ingest_ifc4_to_graph
 from core_bim.projection import project_quantities
 from geometry.frames import CoordinateFrame, FrameRegistry
 from geometry.primitives import BoxSolid3D, Point3D
+from lidar_3d.pipeline import run_lidar_scan_pipeline
 from measurement.exporters.excel import export_audit_workbook
 from synthetic_gen.mechanical_room import MechanicalRoomConfig, generate_mechanical_room
 
@@ -301,6 +302,102 @@ async def audit_uploaded_ifc(
         bundle, report, allowed_offset_mm=allowed_offset_mm, ingest_report=ingest_report
     )
     return _serialize_run_response(rec)
+
+
+@app.post("/api/v1/audit/ifc-scan")
+async def audit_uploaded_ifc_and_lidar_scan(
+    ifc_file: UploadFile = File(...),
+    scan_file: UploadFile = File(...),
+    project_id: Optional[str] = Form(default=None),
+    design_revision: str = Form(default="IFC-REV-1"),
+    submitted_boq_json: Optional[str] = Form(default=None),
+    rates_json: Optional[str] = Form(default=None),
+    allowed_offset_mm: float = Form(default=15.0),
+    assume_registered: bool = Form(default=False),
+    registration_residual_mm: Optional[float] = Form(default=None),
+    voxel_size_m: float = Form(default=0.015),
+) -> Dict[str, Any]:
+    """End-to-end Phase 2A commercial pipeline: upload IFC4 design + raw LiDAR scan (.ply/.las/.xyz)
+    -> preprocess -> ICP register -> RANSAC plane/cylinder fit -> correspondence -> Mode A/B/C audit."""
+    if not ifc_file.filename or not ifc_file.filename.lower().endswith(".ifc"):
+        raise HTTPException(status_code=400, detail="Please upload a valid .ifc file.")
+    if not scan_file.filename or not scan_file.filename.lower().endswith(
+        (".ply", ".las", ".laz", ".xyz", ".pts")
+    ):
+        raise HTTPException(
+            status_code=400, detail="Please upload a valid point cloud (.ply, .las, .laz, .xyz, .pts)."
+        )
+
+    raw_ifc = await ifc_file.read()
+    raw_scan = await scan_file.read()
+    if not raw_ifc or not raw_scan:
+        raise HTTPException(status_code=400, detail="Uploaded IFC or scan file is empty.")
+
+    with tempfile.TemporaryDirectory(prefix="spatial-ifc-scan-") as tmpdir:
+        tmp_ifc = Path(tmpdir) / Path(ifc_file.filename).name
+        tmp_scan = Path(tmpdir) / Path(scan_file.filename).name
+        tmp_ifc.write_bytes(raw_ifc)
+        tmp_scan.write_bytes(raw_scan)
+        try:
+            graph, ingest_report = ingest_ifc4_to_graph(
+                tmp_ifc,
+                project_id=project_id,
+                design_revision=design_revision,
+                source_id=ifc_file.filename,
+            )
+            lidar_res = run_lidar_scan_pipeline(
+                graph=graph,
+                scan=tmp_scan,
+                source_id=scan_file.filename,
+                assume_registered=assume_registered,
+                known_registration_residual_mm=registration_residual_mm,
+                voxel_size_m=voxel_size_m if voxel_size_m > 0 else None,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"IFC/LiDAR pipeline failed: {exc}") from exc
+
+    if submitted_boq_json:
+        try:
+            boq = SubmittedBoq.model_validate(json.loads(submitted_boq_json))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid submitted_boq_json: {exc}") from exc
+    else:
+        boq = SubmittedBoq(
+            submission_id=f"BOQ-{lidar_res.graph.project_id}-NONE",
+            contractor_name="None Uploaded",
+            lines=[],
+        )
+
+    rates: Dict[str, RateEntry] = {}
+    if rates_json:
+        try:
+            raw_rates = json.loads(rates_json)
+            if not isinstance(raw_rates, dict):
+                raise ValueError("rates_json must map asset_type -> RateEntry")
+            rates = {k: RateEntry.model_validate(v) for k, v in raw_rates.items()}
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid rates_json: {exc}") from exc
+
+    bundle = AuditInputBundle(
+        project_id=lidar_res.graph.project_id,
+        layout_family="uploaded_ifc_lidar",
+        split="test",
+        seed=0,
+        graph=lidar_res.graph,
+        submitted_boq=boq,
+        rates=rates,
+    )
+    report = run_audit(bundle, allowed_lateral_offset_mm=allowed_offset_mm)
+    rec = SESSION_STORE.save_run(
+        bundle,
+        report,
+        allowed_offset_mm=allowed_offset_mm,
+        point_cloud_xyz=lidar_res.cleaned_points_world,
+        ingest_report=ingest_report,
+    )
+    payload = _serialize_run_response(rec)
+    payload["lidar_report"] = lidar_res.summary_dict()
+    return payload
 
 
 @app.get("/api/v1/runs/{run_id}")

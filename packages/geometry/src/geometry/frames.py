@@ -56,6 +56,25 @@ class SE3(BaseModel):
             translation=(float(tx), float(ty), float(tz)),
         )
 
+    @classmethod
+    def from_numpy(cls, rotation: np.ndarray, translation: np.ndarray) -> "SE3":
+        r = np.asarray(rotation, dtype=np.float64)
+        t = np.asarray(translation, dtype=np.float64).reshape(3)
+        return cls(
+            rotation=(
+                (float(r[0, 0]), float(r[0, 1]), float(r[0, 2])),
+                (float(r[1, 0]), float(r[1, 1]), float(r[1, 2])),
+                (float(r[2, 0]), float(r[2, 1]), float(r[2, 2])),
+            ),
+            translation=(float(t[0]), float(t[1]), float(t[2])),
+        )
+
+    def as_numpy(self) -> Tuple[np.ndarray, np.ndarray]:
+        return (
+            np.asarray(self.rotation, dtype=np.float64),
+            np.asarray(self.translation, dtype=np.float64),
+        )
+
     def as_matrix(self) -> np.ndarray:
         m = np.eye(4, dtype=np.float64)
         m[:3, :3] = np.asarray(self.rotation, dtype=np.float64)

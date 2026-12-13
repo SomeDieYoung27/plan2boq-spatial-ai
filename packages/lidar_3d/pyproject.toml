@@ -1,6 +1,19 @@
 [project]
 name = "lidar-3d"
 version = "0.1.0"
-description = "3D LiDAR (Open3D, PTv3/Sonata, RANSAC) and monocular video-to-3D (VGGT/LingBot-Map) perception"
+description = "3D LiDAR ingestion (.ply/.las), preprocessing, SE(3) ICP registration, and RANSAC/LM primitive fitting"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "core-bim",
+    "geometry",
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "laspy>=2.5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lidar_3d"]
