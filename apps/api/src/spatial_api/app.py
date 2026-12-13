@@ -249,19 +249,30 @@ async def audit_uploaded_ifc(
         try:
             obs_payload = json.loads(observations_json)
             extra_frames = list(graph.frames.frames)
-            existing_fids = {f.frame_id for f in extra_frames}
+            frames_by_id = {f.frame_id: f for f in extra_frames}
             for f_raw in obs_payload.get("frames", []):
                 cf = CoordinateFrame.model_validate(f_raw)
-                if cf.frame_id not in existing_fids:
+                if cf.frame_id in frames_by_id:
+                    if frames_by_id[cf.frame_id].model_dump() != cf.model_dump():
+                        raise ValueError(
+                            f"Conflicting duplicate coordinate frame definition for {cf.frame_id!r}"
+                        )
+                else:
                     extra_frames.append(cf)
-                    existing_fids.add(cf.frame_id)
+                    frames_by_id[cf.frame_id] = cf
+
             extra_evs = list(graph.evidence_store.items)
-            existing_eids = {e.evidence_id for e in extra_evs}
+            evs_by_id = {e.evidence_id: e for e in extra_evs}
             for e_raw in obs_payload.get("evidence", []):
                 ev = Evidence.model_validate(e_raw)
-                if ev.evidence_id not in existing_eids:
+                if ev.evidence_id in evs_by_id:
+                    if evs_by_id[ev.evidence_id].model_dump() != ev.model_dump():
+                        raise ValueError(
+                            f"Conflicting duplicate evidence definition for {ev.evidence_id!r}"
+                        )
+                else:
                     extra_evs.append(ev)
-                    existing_eids.add(ev.evidence_id)
+                    evs_by_id[ev.evidence_id] = ev
             raw_obs_graphs = obs_payload.get("observations", [])
             obs_graphs = [ObservationGraph.model_validate(og) for og in raw_obs_graphs]
             graph = type(graph).model_validate(

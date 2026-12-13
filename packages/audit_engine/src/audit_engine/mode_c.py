@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from core_bim.graph import AssetIdentityGraph, Observation
-from geometry.distances import lateral_offset_between_cylinders_mm
+from geometry.distances import cylinder_axial_overlap, lateral_offset_between_cylinders_mm
 from geometry.primitives import CylinderSegment3D
 from geometry.uncertainty import evaluate_inclusive_tolerance
 
@@ -21,7 +21,10 @@ from .models import AuditFinding
 
 RULE_PIPE_LATERAL_OFFSET = "MODE_C_PIPE_LATERAL_OFFSET"
 RULE_OBSERVABILITY_GATE = "MODE_C_OBSERVABILITY_GATE"
-RULE_VERSION = "1.2.0"
+RULE_VERSION = "1.3.0"
+
+ELIGIBLE_OBSERVATION_SOURCE_TYPES = frozenset({"lidar", "rgb_video"})
+SURVEY_CONTROLLED_SOURCE_TYPES = frozenset({"lidar"})
 
 
 def _resolve_uncertainty_mm(obs: Observation, graph: AssetIdentityGraph) -> Optional[float]:
@@ -78,7 +81,7 @@ def run_mode_c(
                 continue
             asset = assets_by_id[obs.matched_asset_id]
 
-            # Gate 0: Require active, eligible scan evidence (never pass/fail on quarantined or superseded scans!)
+            # Gate 0: Require active, eligible observation-capture evidence (never pass/fail on PDFs, CAD, or inactive scans!)
             inactive_eids = [eid for eid in obs.evidence_ids if not graph.evidence_store.is_active(eid)]
             if not obs.evidence_ids or inactive_eids:
                 statuses = [
@@ -98,6 +101,65 @@ def run_mode_c(
                         summary=(
                             f"Observation on {asset.tag} ({cap}/{obs.observation_id}) relies on "
                             f"inactive/ineligible evidence ({', '.join(statuses)}); route to review."
+                        ),
+                    )
+                )
+                continue
+
+            allowed_sources = (
+                SURVEY_CONTROLLED_SOURCE_TYPES
+                if obs.sensor_tier == "survey_controlled"
+                else ELIGIBLE_OBSERVATION_SOURCE_TYPES
+            )
+            bad_sources = [
+                f"{eid}:{graph.evidence_store.get(eid).source_type}"
+                for eid in obs.evidence_ids
+                if graph.evidence_store.get(eid).source_type not in allowed_sources
+            ]
+            if bad_sources:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-ev-source-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        disposition="review",
+                        summary=(
+                            f"Observation on {asset.tag} ({cap}/{obs.observation_id}) references "
+                            f"non-scan/ineligible evidence source ({', '.join(bad_sources)}) for "
+                            f"sensor_tier={obs.sensor_tier!r}; route to review."
+                        ),
+                    )
+                )
+                continue
+
+            mismatched_ev_frames = [
+                f"{eid}:{graph.evidence_store.get(eid).coordinate_frame}"
+                for eid in obs.evidence_ids
+                if obs.coordinate_frame is not None
+                and graph.evidence_store.get(eid).coordinate_frame is not None
+                and graph.evidence_store.get(eid).coordinate_frame != obs.coordinate_frame
+            ]
+            if mismatched_ev_frames:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-ev-frame-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        unit="mm",
+                        disposition="review",
+                        summary=(
+                            f"Observation on {asset.tag} ({cap}/{obs.observation_id}) has coordinate_frame "
+                            f"{obs.coordinate_frame!r} disagreeing with evidence frame(s) "
+                            f"({', '.join(mismatched_ev_frames)}); route to review."
                         ),
                     )
                 )
@@ -273,6 +335,36 @@ def run_mode_c(
                 end=obs_end_in_design,
                 radius_m=obs.geometry.radius_m,
             )
+
+            # Gate 7: Finite spatial correspondence (axial overlap & axis alignment) before lateral offset!
+            # Prevents a cylinder shifted 100 m along its axis (zero overlap) from passing as 0 mm offset,
+            # while still retaining legitimate partial scans along the design pipe span.
+            overlap_m, design_cov, obs_cov, axis_cos = cylinder_axial_overlap(
+                asset.geometry, obs_cyl_aligned
+            )
+            if overlap_m <= 1e-4 or obs_cov < 0.25 or axis_cos < 0.90:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-corr-{cap}-{obs.observation_id}",
+                        rule_id=RULE_OBSERVABILITY_GATE,
+                        rule_version=RULE_VERSION,
+                        mode="mode_c",
+                        asset_id=asset.asset_id,
+                        design_revision=design.design_revision,
+                        evidence_ids=list(obs.evidence_ids),
+                        expected_value=round(asset.geometry.length_m, 3),
+                        observed_value=round(overlap_m, 3),
+                        unit="m",
+                        location=obs_cyl_aligned.midpoint(),
+                        disposition="review",
+                        summary=(
+                            f"Insufficient spatial correspondence for {asset.tag} ({cap}/{obs.observation_id}): "
+                            f"axial overlap={overlap_m:.3f} m (design_cov={design_cov:.2%}, "
+                            f"obs_cov={obs_cov:.2%}, axis_cos={axis_cos:.3f}); cannot certify lateral tolerance."
+                        ),
+                    )
+                )
+                continue
 
             offset_mm = lateral_offset_between_cylinders_mm(asset.geometry, obs_cyl_aligned)
             disposition, detail = evaluate_inclusive_tolerance(

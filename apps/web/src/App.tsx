@@ -20,7 +20,7 @@ export function App() {
   const [showClearance, setShowClearance] = useState<boolean>(true);
   const [sectionCutZ, setSectionCutZ] = useState<number>(10.0);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
-  const [selectedFinding, setSelectedFinding] = useState<AuditFinding | null>(null);
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -36,13 +36,38 @@ export function App() {
   // Monotonic sequence guard to reject stale async responses when switching projects
   const reqSeqRef = useRef<number>(0);
 
+  const resetUploadModal = useCallback(() => {
+    setUploadIfcFile(null);
+    setUploadProjectId("");
+    setUploadRevision("IFC-REV-1");
+    setUploadBoqJson("");
+    setUploadRatesJson("");
+    setUploadObsJson("");
+  }, []);
+
+  const openUploadModal = useCallback(() => {
+    resetUploadModal();
+    setShowUploadModal(true);
+  }, [resetUploadModal]);
+
+  const closeUploadModal = useCallback(() => {
+    setShowUploadModal(false);
+    resetUploadModal();
+  }, [resetUploadModal]);
+
+  // Always resolve the selected finding dynamically from the ACTIVE audit report (never stale!)
+  const selectedFinding = useMemo<AuditFinding | null>(() => {
+    if (!payload || !selectedFindingId) return null;
+    return payload.audit_report.findings.find((f) => f.finding_id === selectedFindingId) ?? null;
+  }, [payload, selectedFindingId]);
+
   const applyPayload = useCallback((data: AuditRunPayload, resetSelection: boolean) => {
     setPayload(data);
     setAllowedOffsetMm(data.allowed_offset_mm);
     const maxZ = Math.ceil((data.scene.bounds.max[2] ?? 5) + 1.5);
     setSectionCutZ(maxZ);
     if (resetSelection) {
-      setSelectedFinding(null);
+      setSelectedFindingId(null);
       setSelectedAssetId(null);
     }
   }, []);
@@ -78,6 +103,7 @@ export function App() {
   const handleToleranceChange = async (newTol: number) => {
     setAllowedOffsetMm(newTol);
     if (!payload?.run_id) return;
+    const committedTol = payload.allowed_offset_mm;
     const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
@@ -85,8 +111,11 @@ export function App() {
       const updated = await rerunAuditRun(payload.run_id, newTol);
       if (seq !== reqSeqRef.current) return;
       setPayload(updated);
+      setAllowedOffsetMm(updated.allowed_offset_mm);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
+      // Restore committed run tolerance so slider and active run / Excel export never disagree!
+      setAllowedOffsetMm(committedTol);
       setError(err instanceof Error ? err.message : "Failed to rerun audit");
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
@@ -113,7 +142,7 @@ export function App() {
       });
       if (seq !== reqSeqRef.current) return;
       applyPayload(data, true);
-      setShowUploadModal(false);
+      closeUploadModal();
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : "IFC upload failed");
@@ -123,7 +152,7 @@ export function App() {
   };
 
   const handleSelectFinding = (finding: AuditFinding) => {
-    setSelectedFinding(finding);
+    setSelectedFindingId(finding.finding_id);
     setSelectedAssetId(finding.asset_id);
   };
 
@@ -186,7 +215,7 @@ export function App() {
         <div className="toolbar">
           <button
             className="btn btn-primary"
-            onClick={() => setShowUploadModal(true)}
+            onClick={openUploadModal}
             disabled={loading}
           >
             <Upload size={14} /> Upload Audit Package (.ifc + BOQ)
@@ -254,7 +283,7 @@ export function App() {
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <strong style={{ fontSize: 14 }}>Upload Project Audit Package</strong>
-              <button className="btn" onClick={() => setShowUploadModal(false)}>
+              <button className="btn" onClick={closeUploadModal}>
                 <X size={14} />
               </button>
             </div>
@@ -320,7 +349,7 @@ export function App() {
               />
             </label>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-              <button className="btn" onClick={() => setShowUploadModal(false)}>
+              <button className="btn" onClick={closeUploadModal}>
                 Cancel
               </button>
               <button className="btn btn-primary" onClick={() => void handleUploadSubmit()} disabled={loading}>

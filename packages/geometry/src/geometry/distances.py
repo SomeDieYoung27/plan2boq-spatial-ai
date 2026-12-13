@@ -23,6 +23,43 @@ def point_to_segment_distance_m(pt: Point3D, start: Point3D, end: Point3D) -> fl
     return float(np.linalg.norm(p - proj))
 
 
+def cylinder_axial_overlap(
+    design: CylinderSegment3D,
+    observed: CylinderSegment3D,
+) -> Tuple[float, float, float, float]:
+    """Compute finite longitudinal correspondence between a design cylinder and an observed cylinder.
+
+    Returns ``(overlap_m, design_coverage, observed_coverage, axis_alignment_cos)``:
+    - ``overlap_m``: length (m) of the observed projection overlapping the design interval ``[0, L_d]``.
+    - ``design_coverage``: fraction of the design cylinder covered (in ``[0, 1]``).
+    - ``observed_coverage``: fraction of the observed projection overlapping the design span (in ``[0, 1]``).
+    - ``axis_alignment_cos``: ``|dot(u_design, u_observed)|`` in ``[0, 1]``.
+    """
+    a = np.array([design.start.x, design.start.y, design.start.z], dtype=np.float64)
+    u_d = np.array(
+        [design.axis_unit().x, design.axis_unit().y, design.axis_unit().z],
+        dtype=np.float64,
+    )
+    u_o = np.array(
+        [observed.axis_unit().x, observed.axis_unit().y, observed.axis_unit().z],
+        dtype=np.float64,
+    )
+    p0 = np.array([observed.start.x, observed.start.y, observed.start.z], dtype=np.float64)
+    p1 = np.array([observed.end.x, observed.end.y, observed.end.z], dtype=np.float64)
+
+    s0 = float(np.dot(p0 - a, u_d))
+    s1 = float(np.dot(p1 - a, u_d))
+    lo, hi = (s0, s1) if s0 <= s1 else (s1, s0)
+
+    design_len = max(design.length_m, 1e-9)
+    overlap_m = max(0.0, min(hi, design_len) - max(lo, 0.0))
+    design_cov = overlap_m / design_len
+    obs_proj_len = hi - lo
+    obs_cov = (overlap_m / obs_proj_len) if obs_proj_len > 1e-9 else (1.0 if 0.0 <= lo <= design_len else 0.0)
+    axis_cos = abs(float(np.dot(u_d, u_o)))
+    return overlap_m, design_cov, obs_cov, axis_cos
+
+
 def lateral_offset_between_cylinders_mm(
     design: CylinderSegment3D,
     observed: CylinderSegment3D,

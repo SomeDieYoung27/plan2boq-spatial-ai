@@ -15,6 +15,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict
 
 from core_bim.graph import AssetIdentityGraph, DesignAsset
+from geometry.intersections import exact_finite_cylinder_intersection
 from geometry.primitives import AABB3D, BoxSolid3D, CylinderSegment3D, Geometry3D, Point3D
 
 from .models import AuditFinding
@@ -147,41 +148,14 @@ def _segment_to_segment_distance_m(
 def _flat_cylinder_intersection_mm(
     ga: CylinderSegment3D,
     gb: CylinderSegment3D,
-) -> Tuple[float, Optional[Point3D]]:
-    """Narrow-phase exact flat-ended finite cylinder clash check (separating-axis + radial test).
-    Coaxial pipes separated by an axial end gap return 0.0 (never rounded-cap false positives!).
+) -> Tuple[str, float, Optional[Point3D]]:
+    """Narrow-phase exact dual-certified finite flat-ended cylinder intersection check.
+
+    Returns ``(status, penetration_mm, witness_point)`` where ``status`` is
+    ``"disjoint"``, ``"intersecting"``, or ``"inconclusive"``.
     """
-    a0 = np.array(ga.start.as_tuple(), dtype=np.float64)
-    a1 = np.array(ga.end.as_tuple(), dtype=np.float64)
-    b0 = np.array(gb.start.as_tuple(), dtype=np.float64)
-    b1 = np.array(gb.end.as_tuple(), dtype=np.float64)
-    ua = np.array([ga.axis_unit().x, ga.axis_unit().y, ga.axis_unit().z], dtype=np.float64)
-    ub = np.array([gb.axis_unit().x, gb.axis_unit().y, gb.axis_unit().z], dtype=np.float64)
-
-    sin_theta = math.sqrt(max(0.0, 1.0 - min(1.0, float(np.dot(ua, ub)) ** 2)))
-
-    # Separating axis test along A's flat end normal (ua)
-    pb0, pb1 = float(np.dot(b0 - a0, ua)), float(np.dot(b1 - a0, ua))
-    ext_b_on_a = gb.radius_m * sin_theta
-    axial_overlap_a = min(ga.length_m, max(pb0, pb1) + ext_b_on_a) - max(0.0, min(pb0, pb1) - ext_b_on_a)
-    if axial_overlap_a <= 0.0:
-        return 0.0, None
-
-    # Separating axis test along B's flat end normal (ub)
-    pa0, pa1 = float(np.dot(a0 - b0, ub)), float(np.dot(a1 - b0, ub))
-    ext_a_on_b = ga.radius_m * sin_theta
-    axial_overlap_b = min(gb.length_m, max(pa0, pa1) + ext_a_on_b) - max(0.0, min(pa0, pa1) - ext_a_on_b)
-    if axial_overlap_b <= 0.0:
-        return 0.0, None
-
-    # Radial overlap test between finite cylinder centerlines
-    dist_m, mid = _segment_to_segment_distance_m(a0, a1, b0, b1)
-    radial_overlap = (ga.radius_m + gb.radius_m) - dist_m
-    if radial_overlap <= 0.0:
-        return 0.0, None
-
-    pen_m = min(axial_overlap_a, axial_overlap_b, radial_overlap)
-    return pen_m * 1000.0, Point3D(x=float(mid[0]), y=float(mid[1]), z=float(mid[2]))
+    res = exact_finite_cylinder_intersection(ga, gb)
+    return res.status, res.penetration_mm, res.witness_point
 
 
 def run_mode_a(
@@ -276,7 +250,35 @@ def run_mode_a(
 
             if aabb_pen_mm > 0.0:
                 if isinstance(ga, CylinderSegment3D) and isinstance(gb, CylinderSegment3D):
-                    pen_mm, loc = _flat_cylinder_intersection_mm(ga, gb)
+                    cyl_status, pen_mm, loc = _flat_cylinder_intersection_mm(ga, gb)
+                    if cyl_status == "inconclusive":
+                        findings.append(
+                            AuditFinding(
+                                finding_id=f"find-clash-{pair[0]}-{pair[1]}",
+                                rule_id=RULE_HARD_CLASH,
+                                rule_version=RULE_VERSION,
+                                mode="mode_a",
+                                asset_id=pair[0],
+                                related_asset_ids=[pair[1]],
+                                design_revision=design.design_revision,
+                                evidence_ids=shared_evs,
+                                expected_value=0.0,
+                                observed_value=0.0,
+                                unit="mm",
+                                location=loc,
+                                disposition="review",
+                                summary=(
+                                    f"Inconclusive grazing cylinder contact between "
+                                    f"{a.tag} ({a.asset_type}) and {b.tag} ({b.asset_type}); route to manual review."
+                                ),
+                            )
+                        )
+                        continue
+                    if (
+                        a.metadata.get("geometry_quality") in {"bounding_envelope", "assumed"}
+                        or b.metadata.get("geometry_quality") in {"bounding_envelope", "assumed"}
+                    ):
+                        disposition = "review"
                 else:
                     pen_mm, loc = aabb_pen_mm, aabb_loc
                     # If either element was only reconstructed as a coarse bounding_envelope,

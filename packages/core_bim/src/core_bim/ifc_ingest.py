@@ -179,13 +179,20 @@ def _extract_parametric_geometry(
     full = placement @ solid_pos @ profile_pos
     origin_m = full[:3, 3] * unit_scale
 
-    # Extrusion direction is defined in SolidPosition frame (not profile 2D frame)
+    # Extrusion direction is defined in SolidPosition frame (not profile 2D frame).
+    # A right cylinder / rectangular prism requires ExtrudedDirection perpendicular to the
+    # 2D profile plane (local +Z / -Z); oblique sweeps (e.g. (0.6, 0, 0.8)) have sheared
+    # non-perpendicular end caps and MUST fall through to exact mesh tessellation instead of
+    # being misclassified as `exact_parametric`.
     solid_world = placement @ solid_pos
     dir_ratios = np.asarray(solid.ExtrudedDirection.DirectionRatios, dtype=np.float64)
     dir_norm = float(np.linalg.norm(dir_ratios))
     if dir_norm <= 1e-12:
         return None
-    w_axis = solid_world[:3, :3] @ (dir_ratios / dir_norm)
+    local_dir = dir_ratios / dir_norm
+    if abs(float(local_dir[2])) < 1.0 - 1e-4:
+        return None
+    w_axis = solid_world[:3, :3] @ local_dir
     w_axis_norm = float(np.linalg.norm(w_axis))
     if w_axis_norm <= 1e-12:
         return None

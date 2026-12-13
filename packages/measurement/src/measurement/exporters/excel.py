@@ -182,6 +182,39 @@ def export_audit_workbook(bundle: AuditInputBundle, report: AuditReport) -> byte
                 c.font = BOLD
         row += 1
 
+    # Explicitly disclose fully quarantined asset groups that had ZERO uncontested rows
+    # (never let a 100%-quarantined BOM group vanish silently from Priced BOM!)
+    emitted_types = {atype for (atype, _, _) in bom_buckets}
+    quarantined_by_type: Dict[str, List] = defaultdict(list)
+    for q in proj.quarantined:
+        if q.asset_type not in emitted_types:
+            quarantined_by_type[q.asset_type].append(q)
+    for q_atype, q_items in sorted(quarantined_by_type.items()):
+        rate = bundle.rates.get(q_atype)
+        q_ev_ids = sorted({eid for q in q_items for eid in q.evidence_ids})
+        q_reasons = "; ".join(q.reason for q in q_items)
+        unit_hint = "m" if q_atype == "pipe_run" else "nos"
+        vals = [
+            q_atype,
+            f"Quarantined ({len(q_items)} asset(s)) — {q_reasons}",
+            "Unknown (Quarantined)",
+            unit_hint,
+            float(rate.unit_rate) if rate else "Rate Required",
+            rate.currency if rate else "—",
+            "Withheld (Quarantined)",
+            f"Evidence: {', '.join(q_ev_ids)}" if q_ev_ids else (rate.rate_source if rate else "Unpriced"),
+            str(rate.effective_date) if rate else "—",
+            "PARTIAL / REVIEW",
+        ]
+        for col, v in enumerate(vals, start=1):
+            c = ws_bom.cell(row=row, column=col, value=v)
+            c.border = BOX
+            c.alignment = WRAP
+            if col == 10:
+                c.fill = REVIEW_FILL
+                c.font = BOLD
+        row += 1
+
     # Sheet 3: All Audit Findings (Modes A, B, C, D)
     ws_audit = wb.create_sheet("Audit Findings")
     ws_audit.cell(row=1, column=1, value=f"Deterministic Audit Findings — {bundle.project_id}").font = TITLE_FONT

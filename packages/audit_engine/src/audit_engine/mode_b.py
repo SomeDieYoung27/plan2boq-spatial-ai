@@ -130,6 +130,35 @@ def run_mode_b(
                 )
                 continue
 
+            wrong_class = sorted(
+                f"{aid}({assets_by_id[aid].asset_type})"
+                for aid in group_alloc_ids
+                if assets_by_id[aid].asset_type != asset_type
+            )
+            if wrong_class:
+                findings.append(
+                    AuditFinding(
+                        finding_id=f"find-boq-{group_id}",
+                        rule_id=RULE_BOQ_RECON,
+                        rule_version=RULE_VERSION,
+                        mode="mode_b",
+                        asset_id=group_lines[0].line_id,
+                        related_asset_ids=sorted(group_alloc_ids),
+                        design_revision=design.design_revision,
+                        evidence_ids=[],
+                        observed_value=float(normalized_total),
+                        unit=canonical_unit,
+                        disposition="review",
+                        cost_impact=None,
+                        summary=(
+                            f"Invalid BOQ allocation for {asset_type!r} (lines {', '.join(line_ids)}): "
+                            f"allocated asset(s) {wrong_class} have incompatible asset class; "
+                            "withhold financial impact and route to QS review."
+                        ),
+                    )
+                )
+                continue
+
             double_allocated = sorted(aid for aid in group_alloc_ids if len(alloc_owners.get(aid, [])) > 1)
             if double_allocated:
                 findings.append(
